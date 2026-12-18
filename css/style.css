@@ -424,3 +424,17 @@
 .color-custom::-webkit-color-swatch { border: none; border-radius: 50%; }
 .color-custom::-moz-color-swatch { border: none; border-radius: 50%; }
 .color-custom.active { border-color: var(--text); }
+
+/* ---- кнопка «＋» с меню вложений: только на телефонах ---- */
+.input-area > .btn-icon.more-btn { display: none; font-size: 26px; line-height: 1; }
+.input-area > .btn-icon.more-btn.open { transform: rotate(45deg); color: var(--accent); }
+.composer-menu { position: absolute; bottom: 100%; left: 12px; margin-bottom: 8px; min-width: 210px; display: flex; flex-direction: column; padding: 6px; background: var(--bg-secondary); border: 1px solid var(--border); border-radius: 12px; box-shadow: 0 8px 30px rgba(0,0,0,0.4); z-index: 60; }
+.composer-menu-item { display: flex; align-items: center; gap: 12px; padding: 12px; border: 0; background: transparent; color: var(--text); font: inherit; font-size: 15px; text-align: left; border-radius: 8px; cursor: pointer; }
+.composer-menu-item:hover, .composer-menu-item:active { background: var(--bg-tertiary); }
+.composer-menu-icon { width: 28px; text-align: center; font-size: 18px; font-weight: 700; }
+@media (max-width: 768px) {
+  .input-area > .btn-icon.more-btn { display: inline-flex; }
+  .input-area > .btn-icon[data-act="pickFile"], .input-area > #gif-btn, .input-area > #act-btn { display: none; }
+  .input-area .flex-grow { min-width: 0; }
+  .input-area { gap: 6px; }
+}

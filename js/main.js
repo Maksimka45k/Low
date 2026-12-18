@@ -8,6 +8,7 @@ import { initGif } from './gif.js';
 import { ensureSavedChat } from './saved.js';
 import { initSwipeBack } from './swipe.js';
 import { initActivities } from './activities.js';
+import { initComposerMenu } from './composer-menu.js';
 import { sendMessage, handleKey, autoResize, selectFile, resetFile, cancelReply, cancelEditing, hideContextMenu } from './messages.js';
 import { askDeleteChat, deleteChatSelf, deleteChatBoth, createDM, acceptRequest, rejectRequest, setGroupType, addMember, removeMember, createGroup, invite, leaveGroup, copyChannelLink, joinChannel, showChatInfo, kickMember, banMember, unbanMember, editChat, saveChatEdit, deleteGroup, confirmDeleteGroup } from './contacts.js';
 import { startCall, acceptCall, rejectCall, endCall, toggleMute, toggleCamera, toggleScreen, minimizeCall, expandCall, listenForCalls, stopCalls } from './calls.js';
@@ -18,7 +19,7 @@ import {
   fillProfile, loadDevices, requestMediaPermissions, testMicrophone, startCameraPreview, requestNotifications
 } from './settings.js';
 
-window.__lowVer = 'v6';
+window.__lowVer = 'v7';
 window.__lowStage = 'main';
 
 if (location.protocol === 'file:') {
@@ -134,6 +135,7 @@ document.querySelectorAll('.color-option').forEach(el => { el.style.background =
 window.addEventListener('resize', updatePanels);
 initGif();
 initActivities();
+initComposerMenu();
 initSwipeBack();
 
 function onReady() {
