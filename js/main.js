@@ -9,7 +9,7 @@ import { ensureSavedChat } from './saved.js';
 import { initSwipeBack } from './swipe.js';
 import { initActivities } from './activities.js';
 import { sendMessage, handleKey, autoResize, selectFile, resetFile, cancelReply, cancelEditing, hideContextMenu } from './messages.js';
-import { askDeleteChat, deleteChatSelf, deleteChatBoth, createDM, acceptRequest, rejectRequest, setGroupType, addMember, removeMember, createGroup, invite, leaveGroup, copyChannelLink, joinChannel, showChatInfo } from './contacts.js';
+import { askDeleteChat, deleteChatSelf, deleteChatBoth, createDM, acceptRequest, rejectRequest, setGroupType, addMember, removeMember, createGroup, invite, leaveGroup, copyChannelLink, joinChannel, showChatInfo, kickMember, banMember, unbanMember, editChat, saveChatEdit, deleteGroup, confirmDeleteGroup } from './contacts.js';
 import { startCall, acceptCall, rejectCall, endCall, toggleMute, toggleCamera, toggleScreen, minimizeCall, expandCall, listenForCalls, stopCalls } from './calls.js';
 import { uploadMoment } from './moments.js';
 import { closeMediaModal } from './media.js';
@@ -18,7 +18,7 @@ import {
   fillProfile, loadDevices, requestMediaPermissions, testMicrophone, startCameraPreview, requestNotifications
 } from './settings.js';
 
-window.__lowVer = 'v5';
+window.__lowVer = 'v6';
 window.__lowStage = 'main';
 
 if (location.protocol === 'file:') {
@@ -72,6 +72,13 @@ const actions = {
   deleteSelf: deleteChatSelf,
   deleteBoth: deleteChatBoth,
   copyChannelLink,
+  kickMember,
+  banMember,
+  unbanMember,
+  editChat,
+  saveChatEdit,
+  deleteGroup,
+  confirmDeleteGroup,
   acceptCall,
   rejectCall,
   mute: toggleMute,

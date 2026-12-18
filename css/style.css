@@ -414,3 +414,13 @@
   .input-area { padding: 10px 12px; gap: 8px; }
   .file-toggle { font-size: 13px; padding: 8px 14px 8px 10px; }
 }
+
+.member-row .member-actions { margin-left: auto; display: flex; gap: 6px; flex-shrink: 0; }
+.member-row .member-actions .btn { margin-left: 0; }
+.member-row .tail.muted { color: var(--text-muted); }
+#edit-chat-colors .color-option.active { border-color: var(--text); }
+.color-custom { width: 30px; height: 30px; padding: 0; border: 2px solid var(--border); border-radius: 50%; background: none; cursor: pointer; overflow: hidden; }
+.color-custom::-webkit-color-swatch-wrapper { padding: 0; }
+.color-custom::-webkit-color-swatch { border: none; border-radius: 50%; }
+.color-custom::-moz-color-swatch { border: none; border-radius: 50%; }
+.color-custom.active { border-color: var(--text); }

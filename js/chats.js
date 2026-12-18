@@ -1,6 +1,7 @@
 import { db } from './firebase.js';
 import { state } from './state.js';
-import { $, h, clear, avatar, avatarContent, getUser, initials, userColor, safeColor, isMobile, toast } from './util.js';
+import { $, h, clear, avatar, avatarContent, getUser, initials, userColor, safeColor, isMobile, isSelf, toast } from './util.js';
+import { chatKey, decryptJson, metaAad } from './crypto.js';
 import { otherUid, resolveMode, startMessages, stopMessages, resetComposer } from './messages.js';
 import { loadMoments } from './moments.js';
 import { watchOnline } from './presence.js';
@@ -19,6 +20,13 @@ export const cachedChats = () => [...chatCache.values()];
 
 export async function displayInfo(chat) {
   if (chat.saved) return { name: 'Избранное', initials: '', img: 'saved.png', color: '#0d0d1a' };
+  if (chat.solo) {
+    // Название личного чата хранится в базе только в зашифрованном виде.
+    const key = await chatKey(chat).catch(() => null);
+    const meta = key && chat.nameEnc ? await decryptJson(key, chat.nameEnc, metaAad(chat.id)) : null;
+    const name = meta?.name || 'Личный чат';
+    return { name, initials: initials(name), color: safeColor(chat.color, '#6c5ce7') };
+  }
   if (chat.type === 'dm') {
     const uid = otherUid(chat);
     const user = uid ? await getUser(uid) : null;
@@ -36,7 +44,7 @@ function scheduleRender() {
 function chatRow(chat, info) {
   const unread = chat.unread?.[state.me.uid] || 0;
   const hidden = (chat.cleared?.[state.me.uid] || 0) >= (chat.lastAt || 0);
-  const empty = chat.saved ? 'Заметки для себя' : 'Нет сообщений';
+  const empty = chat.saved ? 'Заметки для себя' : chat.solo ? 'Личный чат' : 'Нет сообщений';
   const preview = hidden ? empty : (chat.lastMsg || empty);
   const time = hidden ? '' : (chat.lastMsgTime || '');
   return h('div', { class: 'chat-item' + (state.chat?.id === chat.id ? ' active' : ''), onclick: () => openChat(chat.id) },
@@ -77,7 +85,11 @@ function watchChat(id) {
     if (snap.exists()) {
       const fresh = { id, ...snap.val() };
       chatCache.set(id, fresh);
-      if (state.chat?.id === id) Object.assign(state.chat, fresh);
+      if (state.chat?.id === id) {
+        for (const key of Object.keys(state.chat)) if (!(key in fresh)) delete state.chat[key];
+        Object.assign(state.chat, fresh);
+        refreshHeader();
+      }
     } else {
       chatCache.delete(id);
       if (state.chat?.id === id) {
@@ -180,6 +192,11 @@ function updateStatus(online) {
   if (!chat) return;
   const el = $('chat-status');
   const lock = state.encrypted ? ' · 🔒 шифрование' : ' · 🔓 без шифрования';
+  if (chat.solo) {
+    el.textContent = '🔒 личный чат' + lock;
+    el.className = 'chat-header-status';
+    return;
+  }
   if (chat.saved) {
     el.textContent = '🔖 заметки для себя' + lock;
     el.className = 'chat-header-status';
@@ -193,6 +210,19 @@ function updateStatus(online) {
   const count = Object.keys(chat.members || {}).length;
   el.textContent = (chat.type === 'channel' ? '📢 ' + count + ' подписчиков' : '👥 ' + count + ' участников') + (chat.type === 'group' ? lock : '');
   el.className = 'chat-header-status';
+}
+
+// Обновляет шапку открытого чата, когда владелец поменял название/цвет или состав участников.
+async function refreshHeader() {
+  const chat = state.chat;
+  if (!chat || (chat.type === 'dm' && !chat.solo)) return;
+  const info = await displayInfo(chat);
+  if (state.chat !== chat) return;
+  const av = $('chat-avatar');
+  av.style.background = info.color;
+  av.replaceChildren(avatarContent(info));
+  $('chat-name').textContent = info.name;
+  updateStatus(false);
 }
 
 function stopOnline() {
@@ -218,7 +248,7 @@ export async function openChat(id) {
   av.style.background = info.color;
   av.replaceChildren(avatarContent(info));
   $('chat-name').textContent = info.name;
-  const dm = chat.type === 'dm' && !chat.saved;
+  const dm = chat.type === 'dm' && !isSelf(chat);
   $('call-audio-btn').classList.toggle('hidden', !dm);
   $('call-video-btn').classList.toggle('hidden', !dm);
   $('input-area').classList.toggle('hidden', chat.type === 'channel' && chat.ownerId !== state.me.uid);

@@ -23,6 +23,9 @@ export const clear = node => {
   return node;
 };
 
+// «Чат с самим собой»: Избранное или личный чат (solo). Собеседника нет, ключ — свой собственный.
+export const isSelf = chat => !!(chat && (chat.saved || chat.solo));
+
 export const isMobile = () => window.innerWidth <= 768;
 
 export const initials = name =>

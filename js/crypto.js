@@ -1,5 +1,6 @@
 import { db } from './firebase.js';
 import { state } from './state.js';
+import { isSelf } from './util.js';
 
 const te = new TextEncoder();
 const td = new TextDecoder();
@@ -128,7 +129,7 @@ export async function chatKey(chat) {
   if (chatKeys.has(chat.id)) return chatKeys.get(chat.id);
   let key = null;
   if (chat.type === 'dm') {
-    const other = chat.saved ? state.me.uid : Object.keys(chat.participants || {}).find(uid => uid !== state.me.uid);
+    const other = isSelf(chat) ? state.me.uid : Object.keys(chat.participants || {}).find(uid => uid !== state.me.uid);
     key = other ? await sharedKey(other) : null;
   } else {
     const wrapped = chat.keys?.[state.me.uid];
@@ -165,6 +166,9 @@ export async function wrapGroupKeyFor(chat, uid) {
   if (!key) throw new Error('Нет ключа группы');
   return wrap(key, uid);
 }
+
+// Контекст для шифрования служебных данных чата (название личного чата), отличается от контекста сообщений.
+export const metaAad = chatId => chatId + '|meta';
 
 export const messageAad = (chatId, from) => chatId + '|' + from;
 

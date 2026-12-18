@@ -1,7 +1,7 @@
 import { db, TS } from './firebase.js';
 import { state } from './state.js';
 import { LIMITS } from './config.js';
-import { $, h, clear, avatar, getUser, linkify, toast, formatTime, getCurrentTime } from './util.js';
+import { $, h, clear, avatar, getUser, linkify, toast, formatTime, getCurrentTime, isSelf } from './util.js';
 import { chatKey, hasKeys, encryptJson, decryptJson, encryptFile, messageAad } from './crypto.js';
 import { uploadFile, attachmentNode, compressImage } from './media.js';
 import { openForward } from './forward.js';
@@ -11,11 +11,11 @@ import { activityNode } from './activities.js';
 let query = null;
 let handlers = null;
 
-export const otherUid = chat => (chat.saved ? state.me.uid : Object.keys(chat.participants || {}).find(uid => uid !== state.me.uid));
+export const otherUid = chat => (isSelf(chat) ? state.me.uid : Object.keys(chat.participants || {}).find(uid => uid !== state.me.uid));
 
 export async function resolveMode(chat) {
   if (chat.type === 'channel') return { mode: 'plain' };
-  if (chat.saved) {
+  if (isSelf(chat)) {
     const key = await chatKey(chat);
     return key ? { mode: 'enc', key } : { mode: 'blocked' };
   }

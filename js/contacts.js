@@ -1,7 +1,7 @@
 import { db, TS } from './firebase.js';
 import { state } from './state.js';
-import { COLORS, $, h, clear, avatar, avatarContent, getUser, toast, showModal, hideModal, colorFromNick, getCurrentTime } from './util.js';
-import { hasKeys, createGroupKeys, wrapGroupKeyFor, cacheChatKey, safetyNumber } from './crypto.js';
+import { COLORS, $, h, clear, avatar, avatarContent, getUser, toast, showModal, hideModal, colorFromNick, getCurrentTime, initials, safeColor, isSelf } from './util.js';
+import { hasKeys, createGroupKeys, wrapGroupKeyFor, cacheChatKey, safetyNumber, chatKey, encryptJson, metaAad } from './crypto.js';
 import { cachedChats, displayInfo, openChat, setTab, closeChat } from './chats.js';
 
 const cleanNick = value => value.trim().toLowerCase().replace('@', '');
@@ -102,6 +102,9 @@ export function setGroupType(type, el) {
   state.groupType = type;
   document.querySelectorAll('#group-modal .tab').forEach(t => t.classList.toggle('active', t === el));
   $('members-section').classList.toggle('hidden', type !== 'group');
+  $('group-desc-field').classList.toggle('hidden', type === 'solo');
+  $('group-solo-hint').classList.toggle('hidden', type !== 'solo');
+  $('group-name').placeholder = type === 'solo' ? 'Например: Идеи, Работа, Пароли' : type === 'channel' ? 'Название канала' : 'Название группы';
 }
 
 function renderMembers() {
@@ -129,12 +132,43 @@ export async function addMember() {
   renderMembers();
 }
 
+// Личный чат: тип dm с единственным участником (как «Избранное»), но название тоже зашифровано.
+async function createSolo(name) {
+  const error = $('group-error');
+  const id = db.ref('chats').push().key;
+  const chat = { id, type: 'dm', solo: true };
+  try {
+    if (!state.privKey) throw new Error('Ключи шифрования не загружены');
+    const key = await chatKey(chat);
+    if (!key) throw new Error('Не удалось получить ваш ключ шифрования');
+    await db.ref('chats/' + id).set({
+      type: 'dm',
+      solo: true,
+      participants: { [state.me.uid]: true },
+      nameEnc: await encryptJson(key, { name }, metaAad(id)),
+      color: COLORS[Math.floor(Math.random() * COLORS.length)],
+      createdAt: TS,
+      lastAt: TS,
+      lastMsg: '🔒 Личный чат создан',
+      lastMsgTime: getCurrentTime()
+    });
+    await db.ref('userChats/' + state.me.uid + '/' + id).set(true);
+  } catch (e) {
+    error.textContent = e.message;
+    return;
+  }
+  $('group-name').value = '';
+  hideModal('group-modal');
+  openChat(id);
+}
+
 export async function createGroup() {
   const error = $('group-error');
   error.textContent = '';
   const name = $('group-name').value.trim();
   if (!name) { error.textContent = 'Введите название'; return; }
   const type = state.groupType;
+  if (type === 'solo') return createSolo(name);
   const uids = type === 'group' ? [state.me.uid, ...state.members.map(m => m.uid)] : [state.me.uid];
   const id = db.ref('chats').push().key;
   const data = {
@@ -180,6 +214,7 @@ export async function invite() {
     const uid = await uidByNick(nick);
     if (!uid) { toast('Ошибка', 'Пользователь не найден', 'error'); return; }
     if (chat.members?.[uid]) { toast('Уже в группе', '', 'error'); return; }
+    if (chat.bans?.[uid]) { toast('Пользователь забанен', 'Сначала снимите бан в списке участников', 'error'); return; }
     const updates = {
       ['chats/' + chat.id + '/members/' + uid]: true,
       ['userChats/' + uid + '/' + chat.id]: true
@@ -206,14 +241,14 @@ export async function leaveGroup() {
 }
 
 export function askDeleteChat() {
-  if (state.chat?.type !== 'dm' || state.chat.saved) return;
+  if (state.chat?.type !== 'dm' || state.chat.saved || state.chat.solo) return;
   hideModal('info-modal');
   showModal('delete-modal');
 }
 
 export async function deleteChatSelf() {
   const chat = state.chat;
-  if (chat?.type !== 'dm' || chat.saved) return;
+  if (chat?.type !== 'dm' || chat.saved || chat.solo) return;
   hideModal('delete-modal');
   closeChat();
   try {
@@ -230,7 +265,7 @@ export async function deleteChatSelf() {
 
 export async function deleteChatBoth() {
   const chat = state.chat;
-  if (chat?.type !== 'dm' || chat.saved) return;
+  if (chat?.type !== 'dm' || chat.saved || chat.solo) return;
   const other = Object.keys(chat.participants || {}).find(uid => uid !== state.me.uid);
   hideModal('delete-modal');
   closeChat();
@@ -248,6 +283,170 @@ export async function deleteChatBoth() {
   }
 }
 
+const isOwner = chat => !!chat && chat.type !== 'dm' && !chat.saved && chat.ownerId === state.me.uid;
+const isSolo = chat => !!chat?.solo && !!chat.participants?.[state.me.uid];
+const canManage = chat => isOwner(chat) || isSolo(chat);
+
+// ---------- Управление участниками (только владелец) ----------
+
+async function dropMember(uid, ban) {
+  const chat = state.chat;
+  if (!isOwner(chat) || uid === state.me.uid || !chat.members?.[uid]) return;
+  const user = await getUser(uid);
+  const verb = ban ? 'забанить' : 'удалить из ' + (chat.type === 'channel' ? 'канала' : 'группы');
+  const tail = ban ? ' Он не сможет вернуться, пока вы его не разбаните.' : ' Вернуться он сможет только по новому приглашению.';
+  if (!confirm('Вы уверены, что хотите ' + verb + ' @' + user.nick + '?' + tail)) return;
+  const base = 'chats/' + chat.id;
+  const update = {
+    [base + '/members/' + uid]: null,
+    [base + '/keys/' + uid]: null,
+    [base + '/unread/' + uid]: null,
+    ['userChats/' + uid + '/' + chat.id]: null
+  };
+  if (ban) update[base + '/bans/' + uid] = true;
+  try {
+    await db.ref().update(update);
+    delete chat.members[uid];
+    if (ban) chat.bans = { ...chat.bans, [uid]: true };
+    toast(ban ? 'Участник забанен' : 'Участник удалён', '@' + user.nick, 'success');
+    showChatInfo();
+  } catch (e) {
+    toast('Ошибка', e.message, 'error');
+  }
+}
+
+export const kickMember = uid => dropMember(uid, false);
+export const banMember = uid => dropMember(uid, true);
+
+export async function unbanMember(uid) {
+  const chat = state.chat;
+  if (!isOwner(chat) || !chat.bans?.[uid]) return;
+  try {
+    await db.ref('chats/' + chat.id + '/bans/' + uid).remove();
+    delete chat.bans[uid];
+    const user = await getUser(uid);
+    toast('Бан снят', '@' + user.nick, 'success');
+    showChatInfo();
+  } catch (e) {
+    toast('Ошибка', e.message, 'error');
+  }
+}
+
+// ---------- Название, описание, цвет аватарки ----------
+
+let editColor = COLORS[0];
+const PALETTE = [...COLORS, '#e84393', '#00cec9', '#e17055', '#636e72'];
+
+function paintPreview() {
+  const preview = $('edit-chat-preview');
+  const name = $('edit-chat-name').value.trim() || '?';
+  preview.style.background = editColor;
+  preview.textContent = initials(name);
+  document.querySelectorAll('#edit-chat-colors .color-option').forEach(el => el.classList.toggle('active', el.dataset.arg === editColor));
+  const custom = document.querySelector('#edit-chat-colors .color-custom');
+  if (custom) {
+    custom.classList.toggle('active', !PALETTE.includes(editColor));
+    custom.value = editColor;
+  }
+}
+
+function pickColor(color) {
+  editColor = safeColor(color, editColor);
+  paintPreview();
+}
+
+export async function editChat() {
+  const chat = state.chat;
+  if (!canManage(chat)) return;
+  const solo = isSolo(chat);
+  $('edit-chat-title').textContent = solo ? 'Настройки личного чата' : chat.type === 'channel' ? 'Настройки канала' : 'Настройки группы';
+  $('edit-chat-name').value = solo ? (await displayInfo(chat)).name : chat.name || '';
+  $('edit-chat-desc').value = chat.desc || '';
+  $('edit-chat-desc-field').classList.toggle('hidden', solo);
+  $('edit-chat-error').textContent = '';
+  editColor = safeColor(chat.color, COLORS[0]).toLowerCase();
+  const grid = clear($('edit-chat-colors'));
+  for (const color of PALETTE) grid.append(h('div', { class: 'color-option', style: { background: color }, 'data-arg': color, onclick: () => pickColor(color) }));
+  grid.append(h('input', { type: 'color', class: 'color-custom', title: 'Свой цвет', value: editColor, oninput: e => pickColor(e.target.value) }));
+  $('edit-chat-name').oninput = paintPreview;
+  paintPreview();
+  hideModal('info-modal');
+  showModal('edit-chat-modal');
+}
+
+export async function saveChatEdit() {
+  const chat = state.chat;
+  if (!canManage(chat)) return;
+  const error = $('edit-chat-error');
+  const name = $('edit-chat-name').value.trim();
+  if (!name) { error.textContent = 'Введите название'; return; }
+  const data = isSolo(chat) ? { color: safeColor(editColor) } : { name, desc: $('edit-chat-desc').value.trim(), color: safeColor(editColor) };
+  try {
+    if (isSolo(chat)) {
+      const key = await chatKey(chat);
+      if (!key) throw new Error('Нет ключа шифрования');
+      data.nameEnc = await encryptJson(key, { name }, metaAad(chat.id));
+    }
+    await db.ref('chats/' + chat.id).update(data);
+    Object.assign(chat, data);
+    hideModal('edit-chat-modal');
+    toast('Сохранено', '', 'success');
+    showChatInfo();
+  } catch (e) {
+    error.textContent = e.message;
+  }
+}
+
+// ---------- Удаление группы или канала ----------
+
+export async function deleteGroup() {
+  const chat = state.chat;
+  if (!canManage(chat)) return;
+  if (isSolo(chat)) {
+    $('delete-group-title').textContent = 'Удалить личный чат';
+    $('delete-group-text').textContent = '«' + (await displayInfo(chat)).name + '» и все его сообщения будут стёрты без возможности восстановления.';
+    hideModal('info-modal');
+    showModal('delete-group-modal');
+    return;
+  }
+  const channel = chat.type === 'channel';
+  $('delete-group-title').textContent = channel ? 'Удалить канал' : 'Удалить группу';
+  $('delete-group-text').textContent = '«' + (chat.name || 'Без названия') + '» будет удалён у всех участников вместе со всеми сообщениями. Это нельзя отменить.';
+  hideModal('info-modal');
+  showModal('delete-group-modal');
+}
+
+export async function confirmDeleteGroup() {
+  const chat = state.chat;
+  if (!canManage(chat)) return;
+  if (isSolo(chat)) {
+    hideModal('delete-group-modal');
+    closeChat();
+    try {
+      await db.ref().update({
+        ['messages/' + chat.id]: null,
+        ['chats/' + chat.id]: null,
+        ['userChats/' + state.me.uid + '/' + chat.id]: null
+      });
+      toast('Личный чат удалён', '', 'success');
+    } catch (e) {
+      toast('Не удалось удалить', e.message, 'error');
+    }
+    return;
+  }
+  const what = chat.type === 'channel' ? 'Канал удалён' : 'Группа удалена';
+  const update = { ['chats/' + chat.id]: null, ['messages/' + chat.id]: null, ['votes/' + chat.id]: null, ['activities/' + chat.id]: null };
+  for (const uid of Object.keys(chat.members || {})) update['userChats/' + uid + '/' + chat.id] = null;
+  hideModal('delete-group-modal');
+  closeChat();
+  try {
+    await db.ref().update(update);
+    toast(what, 'Всё содержимое стёрто у всех участников', 'success');
+  } catch (e) {
+    toast('Не удалось удалить', e.message, 'error');
+  }
+}
+
 const channelLink = id => location.origin + location.pathname + '?channel=' + id;
 
 export function copyChannelLink() {
@@ -261,6 +460,10 @@ export async function joinChannel(id) {
     const snap = await db.ref('chats/' + id).once('value');
     if (!snap.exists() || snap.val().type !== 'channel') {
       toast('Канал не найден', '', 'error');
+      return;
+    }
+    if (snap.val().bans?.[state.me.uid]) {
+      toast('Доступ закрыт', 'Владелец заблокировал вас в этом канале', 'error');
       return;
     }
     await db.ref().update({
@@ -280,12 +483,23 @@ const head = (info, cls, nick, desc) => h('div', { class: 'info-head' },
   nick ? h('div', { class: 'info-nick', text: nick }) : null,
   desc ? h('div', { class: 'info-sub', text: desc }) : null);
 
-async function memberRow(uid, owner) {
+async function memberRow(uid, chat, banned = false) {
   const user = await getUser(uid);
-  const mine = uid === state.me.uid;
-  const tail = mine
-    ? h('span', { class: 'tail', text: owner ? 'Вы (администратор)' : 'Вы' })
-    : (owner ? h('button', { class: 'btn btn-secondary', text: '＋ В друзья', onclick: () => sendRequest(uid) }) : null);
+  const iAmOwner = isOwner(chat);
+  let tail = null;
+  if (uid === state.me.uid) {
+    tail = h('span', { class: 'tail', text: iAmOwner ? 'Вы (владелец)' : 'Вы' });
+  } else if (banned) {
+    tail = h('div', { class: 'member-actions' },
+      h('button', { class: 'btn btn-secondary', 'data-act': 'unbanMember', 'data-arg': uid, text: 'Разбанить' }));
+  } else if (iAmOwner) {
+    tail = h('div', { class: 'member-actions' },
+      chat.type === 'channel' ? h('button', { class: 'btn btn-secondary', text: '＋', title: 'В друзья', onclick: () => sendRequest(uid) }) : null,
+      h('button', { class: 'btn btn-secondary', 'data-act': 'kickMember', 'data-arg': uid, text: 'Удалить' }),
+      h('button', { class: 'btn btn-danger', 'data-act': 'banMember', 'data-arg': uid, text: 'Бан' }));
+  } else if (uid === chat.ownerId) {
+    tail = h('span', { class: 'tail muted', text: 'владелец' });
+  }
   return h('div', { class: 'member-row' }, avatar(user, 'avatar small'),
     h('div', {}, h('div', { class: 'who', text: user.name }), h('div', { class: 'nick', text: '@' + user.nick })), tail);
 }
@@ -299,6 +513,15 @@ export async function showChatInfo() {
     box.append(head(info, '', '', 'Заметки, файлы и ссылки, которые видите только вы'));
     box.append(h('div', { class: 'divider' }), h('div', { class: 'section-title', text: 'Шифрование' }),
       h('div', { class: 'info-sub', text: state.encrypted ? 'Содержимое шифруется вашим ключом: прочитать его можете только вы.' : 'Ключи не загружены.' }));
+  } else if (chat.solo) {
+    box.append(head(info, '', '', 'Личный чат: сообщения видите только вы'));
+    box.append(h('button', { class: 'btn btn-secondary mb16', 'data-act': 'editChat', text: '✎ Название и цвет' }));
+    box.append(h('div', { class: 'divider' }), h('div', { class: 'section-title', text: 'Шифрование' }),
+      h('div', { class: 'info-sub', text: state.encrypted
+        ? 'Сообщения, вложения и название шифруются вашим личным ключом (AES-256) прямо на устройстве. На сервере хранится только шифртекст.'
+        : 'Ключи не загружены: чат пока недоступен.' }));
+    box.append(h('div', { class: 'divider' }),
+      h('button', { class: 'btn btn-danger', 'data-act': 'deleteGroup', text: 'Удалить чат' }));
   } else if (chat.type === 'dm') {
     box.append(head(info, '', '@' + (info.user?.nick || ''), info.user?.status || ''));
     box.append(h('div', { class: 'divider' }), h('div', { class: 'section-title', text: 'Шифрование' }));
@@ -312,8 +535,11 @@ export async function showChatInfo() {
       h('button', { class: 'btn btn-danger', 'data-act': 'deleteChat', text: 'Удалить чат' }));
   } else {
     const members = Object.keys(chat.members || {});
-    const owner = chat.ownerId === state.me.uid;
+    const banned = Object.keys(chat.bans || {});
+    const owner = isOwner(chat);
+    const noun = chat.type === 'channel' ? 'канал' : 'группу';
     box.append(head(info, chat.type, '', chat.desc || ''));
+    if (owner) box.append(h('button', { class: 'btn btn-secondary mb16', 'data-act': 'editChat', text: '✎ Название, описание и цвет' }));
     if (chat.type === 'channel') {
       box.append(h('div', { class: 'divider' }), h('div', { class: 'section-title', text: 'КАНАЛ' }));
       if (owner) {
@@ -325,15 +551,20 @@ export async function showChatInfo() {
       box.append(h('div', { class: 'info-sub', text: '📢 Подписчиков: ' + members.length }));
       if (owner) {
         box.append(h('div', { class: 'section-title', text: 'ПОДПИСЧИКИ (' + members.length + ')' }));
-        box.append(...await Promise.all(members.map(uid => memberRow(uid, true))));
+        box.append(...await Promise.all(members.map(uid => memberRow(uid, chat))));
       }
     } else {
       box.append(h('div', { class: 'divider' }), h('div', { class: 'section-title', text: 'УЧАСТНИКИ (' + members.length + ')' }));
-      box.append(...await Promise.all(members.map(uid => memberRow(uid, false))));
-      box.append(h('div', { class: 'divider' }),
-        h('button', { class: 'btn btn-secondary mb16', 'data-act': 'invite', text: '＋ Добавить участника' }),
-        h('button', { class: 'btn btn-danger', 'data-act': 'leaveGroup', text: 'Покинуть группу' }));
+      box.append(...await Promise.all(members.map(uid => memberRow(uid, chat))));
     }
+    if (owner && banned.length) {
+      box.append(h('div', { class: 'section-title', text: 'ЗАБАНЕННЫЕ (' + banned.length + ')' }));
+      box.append(...await Promise.all(banned.map(uid => memberRow(uid, chat, true))));
+    }
+    box.append(h('div', { class: 'divider' }));
+    if (chat.type === 'group') box.append(h('button', { class: 'btn btn-secondary mb16', 'data-act': 'invite', text: '＋ Добавить участника' }));
+    if (owner) box.append(h('button', { class: 'btn btn-danger', 'data-act': 'deleteGroup', text: 'Удалить ' + noun }));
+    else if (chat.type === 'group') box.append(h('button', { class: 'btn btn-danger', 'data-act': 'leaveGroup', text: 'Покинуть группу' }));
   }
   showModal('info-modal');
 }

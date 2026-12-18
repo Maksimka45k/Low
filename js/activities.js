@@ -23,6 +23,10 @@ function currentChat() {
     toast('Активности', 'В каналах активности недоступны', 'error');
     return null;
   }
+  if (chat.solo) {
+    toast('Активности', 'В личных чатах активности недоступны', 'error');
+    return null;
+  }
   return chat;
 }
 
