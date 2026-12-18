@@ -3,6 +3,10 @@ import { state } from './state.js';
 import { ICE_SERVERS, LIMITS } from './config.js';
 import { $, toast, getUser, initials, userColor, avatarContent } from './util.js';
 import { otherUid } from './messages.js';
+import {
+  prefs, onPrefsChange, iceConfig, candidateAllowed, micConstraints, createAudioEngine, tuneOpusSdp,
+  tuneAudioSender, applyCodecPreferences, screenConstraints, applyContentHint, tuneVideoSender, readVideoStats
+} from './call-quality.js';
 
 let incomingRef = null;
 let incomingHandlers = null;
@@ -38,7 +42,10 @@ function listen(call, ref, event, fn) {
 }
 
 async function openMedia(type) {
-  const attempts = type === 'video' ? [{ audio: true, video: true }, { audio: true }] : [{ audio: true }];
+  const audio = micConstraints(prefs.denoise);
+  const attempts = type === 'video'
+    ? [{ audio, video: true }, { audio }, { audio: true }]
+    : [{ audio }, { audio: true }];
   for (const constraints of attempts) {
     try {
       return await navigator.mediaDevices.getUserMedia(constraints);
@@ -51,6 +58,10 @@ async function openMedia(type) {
 
 function videoSender(call) {
   return call.pc.getTransceivers().find(t => t.receiver.track.kind === 'video')?.sender || null;
+}
+
+function audioSender(call) {
+  return call.pc.getTransceivers().find(t => t.receiver.track.kind === 'audio')?.sender || null;
 }
 
 function syncLayout() {
@@ -275,7 +286,7 @@ function startTimer(call) {
 }
 
 function createPeer(call) {
-  const pc = new RTCPeerConnection(ICE_SERVERS);
+  const pc = new RTCPeerConnection(iceConfig(ICE_SERVERS));
   pc.ontrack = e => call.remote.addTrack(e.track);
   pc.onconnectionstatechange = () => {
     if (state.call !== call) return;
@@ -284,7 +295,7 @@ function createPeer(call) {
       clearTimeout(call.timers.drop);
       startTimer(call);
     } else if (s === 'failed') {
-      toast('Звонок', 'Нет соединения', 'error');
+      toast('Звонок', prefs.udpOnly ? 'Нет соединения. Если сеть блокирует UDP, отключите «Только UDP» в настройках звонков' : 'Нет соединения', 'error');
       endCall();
     } else if (s === 'disconnected') {
       call.timers.drop = setTimeout(() => {
@@ -296,19 +307,34 @@ function createPeer(call) {
   return pc;
 }
 
-function attachLocal(call, stream) {
-  call.local = stream;
+// Микрофон идёт через микшер (RNNoise + системный звук), наружу уходит один готовый аудиотрек.
+async function attachLocal(call, stream) {
+  call.rawMic = stream;
   call.camTrack = stream.getVideoTracks()[0] || null;
   call.cam = !!call.camTrack;
-  stream.getTracks().forEach(t => call.pc.addTrack(t, stream));
+  call.audio = await createAudioEngine(stream, { denoise: prefs.denoise });
+  const micTrack = stream.getAudioTracks()[0];
+  if (!call.audio) {
+    // Web Audio недоступен: шлём микрофон напрямую, шумоподавление оставляем браузеру.
+    if (prefs.denoise) micTrack?.applyConstraints({ noiseSuppression: true }).catch(() => {});
+  } else if (prefs.denoise && !call.audio.denoise) {
+    micTrack?.applyConstraints({ noiseSuppression: true }).catch(() => {}); // RNNoise не загрузился
+    toast('Звонок', 'RNNoise недоступен, включено шумоподавление браузера');
+  }
+  const tracks = [call.audio?.track || micTrack, ...(call.camTrack ? [call.camTrack] : [])];
+  call.local = new MediaStream(tracks);
+  tracks.forEach(t => call.pc.addTrack(t, call.local));
+  tuneAudioSender(audioSender(call), false);
   syncControls();
 }
 
 function pushIce(call, candidate) {
+  if (!candidateAllowed(candidate)) return;
   callRef(call).child('ice_' + call.role).push(candidate).catch(() => {});
 }
 
 function addIce(call, candidate) {
+  if (!candidateAllowed(candidate)) return;
   if (call.pc.remoteDescription) call.pc.addIceCandidate(new RTCIceCandidate(candidate)).catch(console.warn);
   else call.iceQueue.push(candidate);
 }
@@ -367,7 +393,8 @@ export async function startCall(type) {
     return;
   }
   const pc = createPeer(call);
-  attachLocal(call, stream);
+  await attachLocal(call, stream);
+  if (state.call !== call) { call.audio?.destroy(); stream.getTracks().forEach(t => t.stop()); return; }
   if (!call.camTrack) pc.addTransceiver('video', { direction: 'sendrecv' });
   const pending = [];
   let published = false;
@@ -378,14 +405,16 @@ export async function startCall(type) {
   };
   syncLocalPreview();
   try {
+    await applyCodecPreferences(pc);
     const offer = await pc.createOffer();
-    await pc.setLocalDescription(offer);
+    const sdp = tuneOpusSdp(offer.sdp);
+    await pc.setLocalDescription({ type: offer.type, sdp });
     await callRef(call).set({
       type,
       callerId: state.me.uid,
       callerName: state.me.name,
       status: 'pending',
-      offer: { sdp: offer.sdp, type: offer.type },
+      offer: { sdp, type: offer.type },
       createdAt: TS
     });
   } catch (e) {
@@ -440,7 +469,8 @@ export async function acceptCall() {
     return;
   }
   const pc = createPeer(call);
-  attachLocal(call, stream);
+  await attachLocal(call, stream);
+  if (state.call !== call) { call.audio?.destroy(); stream.getTracks().forEach(t => t.stop()); return; }
   pc.onicecandidate = e => { if (e.candidate) pushIce(call, e.candidate.toJSON()); };
   listen(call, callRef(call).child('ice_caller'), 'child_added', snap => addIce(call, snap.val()));
   watchCommon(call);
@@ -450,9 +480,11 @@ export async function acceptCall() {
     pc.getTransceivers().forEach(t => {
       if (t.receiver.track.kind === 'video' && t.direction === 'recvonly') t.direction = 'sendrecv';
     });
+    await applyCodecPreferences(pc);
     const answer = await pc.createAnswer();
-    await pc.setLocalDescription(answer);
-    await callRef(call).child('answer').set({ sdp: answer.sdp, type: answer.type });
+    const sdp = tuneOpusSdp(answer.sdp);
+    await pc.setLocalDescription({ type: answer.type, sdp });
+    await callRef(call).child('answer').set({ sdp, type: answer.type });
     await callRef(call).child('status').set('active');
   } catch (e) {
     toast('Звонок', 'Не удалось принять звонок', 'error');
@@ -487,6 +519,8 @@ export function endCall() {
   Object.values(call.timers).forEach(t => { clearTimeout(t); clearInterval(t); });
   call.listeners.forEach(({ ref, event, fn }) => ref.off(event, fn));
   callRef(call).remove().catch(() => {});
+  call.audio?.destroy();
+  call.rawMic?.getTracks().forEach(t => t.stop());
   call.local?.getTracks().forEach(t => t.stop());
   call.screen?.getTracks().forEach(t => t.stop());
   call.camTrack?.stop();
@@ -505,7 +539,8 @@ export function toggleMute() {
   const call = state.call;
   if (!call) return;
   call.muted = !call.muted;
-  call.local?.getAudioTracks().forEach(t => { t.enabled = !call.muted; });
+  if (call.audio) call.audio.setMuted(call.muted);
+  else call.local?.getAudioTracks().forEach(t => { t.enabled = !call.muted; });
   syncControls();
 }
 
@@ -514,6 +549,7 @@ async function swapVideo(call) {
   if (!sender) return;
   const track = call.screenOn ? call.screen.getVideoTracks()[0] : call.cam ? call.camTrack : null;
   await sender.replaceTrack(track);
+  await tuneVideoSender(sender, call.screenOn);
   syncLocalPreview();
   syncControls();
   publishVideoState(call);
@@ -544,6 +580,8 @@ export async function toggleScreen() {
   const call = state.call;
   if (!call?.pc) return;
   if (call.screenOn) {
+    call.audio?.removeSystem();
+    tuneAudioSender(audioSender(call), false);
     call.screen.getTracks().forEach(t => t.stop());
     call.screen = null;
     call.screenOn = false;
@@ -551,19 +589,56 @@ export async function toggleScreen() {
     return;
   }
   try {
-    const stream = await navigator.mediaDevices.getDisplayMedia({ video: true });
+    let stream;
+    try {
+      stream = await navigator.mediaDevices.getDisplayMedia(screenConstraints());
+    } catch (e) {
+      if (e.name === 'NotAllowedError' || e.name === 'AbortError') throw e;
+      stream = await navigator.mediaDevices.getDisplayMedia({ video: true }); // браузер не понял расширенные параметры
+    }
     if (state.call !== call) { stream.getTracks().forEach(t => t.stop()); return; }
+    const video = stream.getVideoTracks()[0];
+    applyContentHint(video);
     call.screen = stream;
     call.screenOn = true;
-    stream.getVideoTracks()[0].onended = () => {
+    video.onended = () => {
       if (state.call === call && call.screenOn) toggleScreen();
     };
+    const systemTrack = stream.getAudioTracks()[0];
+    if (systemTrack && call.audio) {
+      call.audio.addSystem(systemTrack);
+      tuneAudioSender(audioSender(call), true);
+    }
     await swapVideo(call);
-    toast('Экран', 'Демонстрация начата', 'success');
+    toast('Экран', systemTrack ? 'Демонстрация со звуком начата' : 'Демонстрация начата', 'success');
+    reportScreenStats(call);
   } catch {
     toast('Ошибка', 'Нет доступа к экрану', 'error');
   }
 }
+
+// Через несколько секунд после старта показываем, что реально выбрал браузер.
+function reportScreenStats(call) {
+  setTimeout(async () => {
+    if (state.call !== call || !call.screenOn) return;
+    const s = await readVideoStats(call.pc);
+    if (!s) return;
+    console.info('[call] screen share', s);
+    const where = s.hardware ? 'GPU' : 'CPU';
+    toast('Экран', s.codec + ' • ' + where + ' • ' + s.width + '×' + s.height + ' • ' + s.fps + ' fps');
+  }, 5000);
+}
+
+// Настройки можно менять прямо во время демонстрации.
+onPrefsChange(key => {
+  const call = state.call;
+  if (!call?.pc || !call.screenOn) return;
+  if (key === 'screenMode') applyContentHint(call.screen?.getVideoTracks()[0]);
+  if (key === 'screenMode' || key === 'screenFps' || key === 'screenBitrate') {
+    call.screen?.getVideoTracks()[0]?.applyConstraints({ frameRate: { ideal: prefs.screenFps, max: prefs.screenFps } }).catch(() => {});
+    tuneVideoSender(videoSender(call), true);
+  }
+});
 
 export function stopCalls() {
   if (incomingRef && incomingHandlers) {
