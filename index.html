@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://www.gstatic.com; style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data: blob: https://files.catbox.moe https://litter.catbox.moe https://*.klipy.com https://res.cloudinary.com; media-src blob: https://files.catbox.moe https://litter.catbox.moe https://res.cloudinary.com; connect-src 'self' https://*.workers.dev https://*.googleapis.com https://*.firebaseio.com wss://*.firebaseio.com https://*.firebasedatabase.app wss://*.firebasedatabase.app https://catbox.moe https://litterbox.catbox.moe https://files.catbox.moe https://litter.catbox.moe https://*.klipy.com https://api.cloudinary.com https://res.cloudinary.com; frame-src https://*.firebaseapp.com; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval' https://www.gstatic.com; style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data: blob: https://files.catbox.moe https://litter.catbox.moe https://*.klipy.com https://res.cloudinary.com; media-src blob: https://files.catbox.moe https://litter.catbox.moe https://res.cloudinary.com; connect-src 'self' https://*.workers.dev https://*.googleapis.com https://*.firebaseio.com wss://*.firebaseio.com https://*.firebasedatabase.app wss://*.firebasedatabase.app https://catbox.moe https://litterbox.catbox.moe https://files.catbox.moe https://litter.catbox.moe https://*.klipy.com https://api.cloudinary.com https://res.cloudinary.com; frame-src https://*.firebaseapp.com; object-src 'none'; base-uri 'none'; form-action 'none'">
   <title>Low Messenger</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -114,6 +114,7 @@
         <div class="settings-nav-item" data-act="settingsTab" data-arg="appearance">🎨 Оформление</div>
         <div class="settings-nav-item" data-act="settingsTab" data-arg="audio">🎤 Звук</div>
         <div class="settings-nav-item" data-act="settingsTab" data-arg="video">📹 Видео</div>
+        <div class="settings-nav-item" data-act="settingsTab" data-arg="calls">📞 Звонки</div>
         <div class="settings-nav-item" data-act="settingsTab" data-arg="notifications">🔔 Уведомления</div>
         <div class="settings-nav-item" data-act="settingsTab" data-arg="privacy">🔒 Приватность</div>
       </div>
@@ -183,6 +184,39 @@
             <div class="camera-placeholder" id="camera-placeholder"><div class="icon">📹</div><div class="label">Предпросмотр</div></div>
           </div>
           <button class="btn btn-secondary" data-act="camPreview">Включить предпросмотр</button>
+        </div>
+        <div id="calls-section" class="settings-section">
+          <div class="section-title">Звук</div>
+          <div class="settings-row">
+            <div class="settings-label"><div class="title">Шумоподавление (RNNoise)</div><div class="desc">Нейросеть вырезает фоновый шум из микрофона. Применяется со следующего звонка</div></div>
+            <label class="toggle"><input type="checkbox" id="cq-denoise"><span class="toggle-slider"></span></label>
+          </div>
+          <div class="settings-row">
+            <div class="settings-label"><div class="title">Звук системы при показе экрана</div><div class="desc">Без шумоподавления, эхоподавления и автогромкости. Chrome/Edge; лучше в наушниках</div></div>
+            <label class="toggle"><input type="checkbox" id="cq-sysaudio"><span class="toggle-slider"></span></label>
+          </div>
+          <div class="section-title">Демонстрация экрана</div>
+          <div class="settings-row">
+            <div class="settings-label"><div class="title">Тип контента</div><div class="desc">Движение — игры и видео, детализация — текст и код</div></div>
+            <select id="cq-mode"><option value="motion">Движение</option><option value="detail">Детализация</option></select>
+          </div>
+          <div class="settings-row">
+            <div class="settings-label"><div class="title">Частота кадров</div></div>
+            <select id="cq-fps"><option value="60">60 кадров/с</option><option value="30">30 кадров/с</option></select>
+          </div>
+          <div class="settings-row">
+            <div class="settings-label"><div class="title">Макс. битрейт</div></div>
+            <select id="cq-bitrate"><option value="4000">4 Мбит/с</option><option value="5000">5 Мбит/с</option><option value="6000">6 Мбит/с</option></select>
+          </div>
+          <div class="settings-row">
+            <div class="settings-label"><div class="title">Предпочитать аппаратный кодек</div><div class="desc">AV1 или H.264 на видеокарте, если браузер сообщает, что они доступны. Со следующего звонка</div></div>
+            <label class="toggle"><input type="checkbox" id="cq-hw"><span class="toggle-slider"></span></label>
+          </div>
+          <div class="section-title">Сеть</div>
+          <div class="settings-row">
+            <div class="settings-label"><div class="title">Только UDP</div><div class="desc">Не использовать TCP/TLS. Если сеть блокирует UDP, звонок не соединится. Со следующего звонка</div></div>
+            <label class="toggle"><input type="checkbox" id="cq-udp"><span class="toggle-slider"></span></label>
+          </div>
         </div>
         <div id="notifications-section" class="settings-section">
           <div class="settings-row">
