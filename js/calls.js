@@ -295,7 +295,7 @@ function createPeer(call) {
       clearTimeout(call.timers.drop);
       startTimer(call);
     } else if (s === 'failed') {
-      toast('Звонок', prefs.udpOnly ? 'Нет соединения. Если сеть блокирует UDP, отключите «Только UDP» в настройках звонков' : 'Нет соединения', 'error');
+      toast('Звонок', prefs.udpOnly ? 'Нет соединения. Отключите «Строго UDP» в настройках звонков' : 'Нет соединения', 'error');
       endCall();
     } else if (s === 'disconnected') {
       call.timers.drop = setTimeout(() => {
@@ -312,7 +312,7 @@ async function attachLocal(call, stream) {
   call.rawMic = stream;
   call.camTrack = stream.getVideoTracks()[0] || null;
   call.cam = !!call.camTrack;
-  call.audio = await createAudioEngine(stream, { denoise: prefs.denoise });
+  call.audio = await createAudioEngine(stream, { denoise: prefs.denoise, level: prefs.denoiseLevel });
   const micTrack = stream.getAudioTracks()[0];
   if (!call.audio) {
     // Web Audio недоступен: шлём микрофон напрямую, шумоподавление оставляем браузеру.

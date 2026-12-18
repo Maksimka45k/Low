@@ -11,7 +11,8 @@ const STORE = 'low:callQuality';
 
 export const DEFAULTS = {
   denoise: true,        // RNNoise для микрофона
-  udpOnly: true,        // не использовать TCP/TLS (ни напрямую, ни через TURN)
+  denoiseLevel: 'strong', // 'standard' — RNNoise; 'strong' — + фильтр низов и шумовой гейт (клавиши, хлопки)
+  udpOnly: false,       // false: UDP пробуется первым, TCP/TLS — запасной путь. true: TCP/TLS запрещены совсем
   screenMode: 'motion', // 'motion' (игры, видео) | 'detail' (текст, код)
   screenFps: 60,
   screenBitrate: 5000,  // кбит/с, 4000–6000
@@ -20,7 +21,12 @@ export const DEFAULTS = {
 };
 
 export const prefs = (() => {
-  try { return { ...DEFAULTS, ...JSON.parse(localStorage.getItem(STORE)) }; } catch { return { ...DEFAULTS }; }
+  try {
+    const saved = JSON.parse(localStorage.getItem(STORE)) || {};
+    // v2: «только UDP» больше не включено по умолчанию; старое сохранённое значение сбрасываем.
+    if (saved.v !== 2) { delete saved.udpOnly; saved.v = 2; }
+    return { ...DEFAULTS, ...saved };
+  } catch { return { ...DEFAULTS }; }
 })();
 
 const listeners = new Set();
@@ -28,7 +34,7 @@ export const onPrefsChange = fn => { listeners.add(fn); return () => listeners.d
 
 export function setPref(key, value) {
   prefs[key] = value;
-  try { localStorage.setItem(STORE, JSON.stringify(prefs)); } catch {}
+  try { localStorage.setItem(STORE, JSON.stringify({ ...prefs, v: 2 })); } catch {}
   listeners.forEach(fn => { try { fn(key, value); } catch (e) { console.warn(e); } });
 }
 
@@ -48,6 +54,7 @@ export function initCallSettings() {
   bind('cq-hw', 'preferHwCodec', ...check);
   bind('cq-sysaudio', 'systemAudio', ...check);
   bind('cq-mode', 'screenMode', ...str);
+  bind('cq-level', 'denoiseLevel', ...str);
   bind('cq-fps', 'screenFps', ...num);
   bind('cq-bitrate', 'screenBitrate', ...num);
 }
@@ -106,7 +113,15 @@ async function createDenoiseNode(ctx) {
  * Исходящий трек один и тот же всё время звонка, поэтому replaceTrack для звука не нужен.
  * Если RNNoise не загрузился, возвращает engine.denoise === false, а решать, как быть, — вызывающему.
  */
-export async function createAudioEngine(micStream, { denoise }) {
+async function createGateNode(ctx) {
+  const base = new URL('./vendor/rnnoise/', import.meta.url);
+  const lib = await import('./vendor/rnnoise/index.js');
+  await ctx.audioWorklet.addModule(new URL('noiseGateWorklet.js', base).href);
+  // Порог в дБ: ниже -54 дБ гейт закрывается, выше -48 открывается; 200 мс удержания, чтобы не рубить концы слов.
+  return new lib.NoiseGateWorkletNode(ctx, { openThreshold: -48, closeThreshold: -54, holdMs: 200, maxChannels: 1 });
+}
+
+export async function createAudioEngine(micStream, { denoise, level = 'standard' }) {
   const AC = window.AudioContext || window.webkitAudioContext;
   if (!AC) return null;
   let ctx;
@@ -115,6 +130,7 @@ export async function createAudioEngine(micStream, { denoise }) {
 
   const nodes = [];
   let denoiseNode = null;
+  let gateNode = null;
   let denoiseOk = false;
   try {
     const mic = ctx.createMediaStreamSource(micStream);
@@ -132,8 +148,22 @@ export async function createAudioEngine(micStream, { denoise }) {
     if (denoise) {
       try {
         denoiseNode = await createDenoiseNode(ctx);
-        mic.connect(denoiseNode);
-        denoiseNode.connect(micGain);
+        // Фильтр низов перед RNNoise: убирает гул и «бум» от ударов по столу и хлопков.
+        const hpf = ctx.createBiquadFilter();
+        hpf.type = 'highpass';
+        hpf.frequency.value = 90;
+        mic.connect(hpf);
+        hpf.connect(denoiseNode);
+        nodes.push(hpf);
+        let tail = denoiseNode;
+        if (level === 'strong') {
+          try {
+            gateNode = await createGateNode(ctx);
+            tail.connect(gateNode);
+            tail = gateNode;
+          } catch (e) { console.warn('шумовой гейт недоступен', e); }
+        }
+        tail.connect(micGain);
         denoiseOk = true;
       } catch (e) {
         console.warn('RNNoise недоступен', e);
@@ -172,7 +202,7 @@ export async function createAudioEngine(micStream, { denoise }) {
       },
       destroy() {
         engine.removeSystem();
-        try { denoiseNode?.destroy(); denoiseNode?.disconnect(); } catch {}
+        try { denoiseNode?.destroy(); denoiseNode?.disconnect(); gateNode?.disconnect(); } catch {}
         nodes.forEach(n => { try { n.disconnect(); } catch {} });
         engine.track.stop();
         ctx.close().catch(() => {});
