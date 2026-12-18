@@ -192,6 +192,10 @@
             <label class="toggle"><input type="checkbox" id="cq-denoise"><span class="toggle-slider"></span></label>
           </div>
           <div class="settings-row">
+            <div class="settings-label"><div class="title">Сила шумоподавления</div><div class="desc">«Сильное» дополнительно режет клавиатуру и хлопки, но может чуть обрезать очень тихую речь</div></div>
+            <select id="cq-level"><option value="strong">Сильное</option><option value="standard">Обычное</option></select>
+          </div>
+          <div class="settings-row">
             <div class="settings-label"><div class="title">Звук системы при показе экрана</div><div class="desc">Без шумоподавления, эхоподавления и автогромкости. Chrome/Edge; лучше в наушниках</div></div>
             <label class="toggle"><input type="checkbox" id="cq-sysaudio"><span class="toggle-slider"></span></label>
           </div>
@@ -214,7 +218,7 @@
           </div>
           <div class="section-title">Сеть</div>
           <div class="settings-row">
-            <div class="settings-label"><div class="title">Только UDP</div><div class="desc">Не использовать TCP/TLS. Если сеть блокирует UDP, звонок не соединится. Со следующего звонка</div></div>
+            <div class="settings-label"><div class="title">Строго UDP</div><div class="desc">Обычно не нужно: звонок сам идёт по UDP, а если сеть его блокирует, переключается на TCP/TLS. Включайте, только если запасной путь не нужен</div></div>
             <label class="toggle"><input type="checkbox" id="cq-udp"><span class="toggle-slider"></span></label>
           </div>
         </div>
