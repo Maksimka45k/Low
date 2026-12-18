@@ -212,13 +212,15 @@
 
   <div id="group-modal" class="modal-overlay hidden">
     <div class="modal">
-      <div class="modal-title">Создать группу</div>
+      <div class="modal-title">Создать чат</div>
       <div class="tabs mb20">
         <div class="tab active" data-act="groupType" data-arg="group">ГРУППА</div>
         <div class="tab" data-act="groupType" data-arg="channel">КАНАЛ</div>
+        <div class="tab" data-act="groupType" data-arg="solo">ЛИЧНЫЙ</div>
       </div>
       <div class="field"><label>НАЗВАНИЕ</label><input type="text" id="group-name" placeholder="Название группы" maxlength="50"></div>
-      <div class="field"><label>ОПИСАНИЕ</label><input type="text" id="group-desc" placeholder="Описание (необязательно)" maxlength="200"></div>
+      <div class="info-sub mb16 hidden" id="group-solo-hint">Чат только для вас, без собеседников: для задач, идей, паролей, чего угодно. Сообщения и название шифруются вашим личным ключом, прочитать их можете только вы.</div>
+      <div class="field" id="group-desc-field"><label>ОПИСАНИЕ</label><input type="text" id="group-desc" placeholder="Описание (необязательно)" maxlength="200"></div>
       <div id="members-section">
         <div class="field">
           <label>ДОБАВИТЬ УЧАСТНИКОВ</label>
@@ -253,6 +255,35 @@
       </div>
       <div class="modal-actions">
         <button class="btn btn-secondary" data-act="closeModal" data-arg="delete-modal">Отмена</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="edit-chat-modal" class="modal-overlay hidden">
+    <div class="modal narrow">
+      <div class="modal-title" id="edit-chat-title">Настройки</div>
+      <div class="info-head"><div class="avatar large" id="edit-chat-preview"></div></div>
+      <div class="field"><label>НАЗВАНИЕ</label><input type="text" id="edit-chat-name" maxlength="50" placeholder="Название"></div>
+      <div class="field" id="edit-chat-desc-field"><label>ОПИСАНИЕ</label><input type="text" id="edit-chat-desc" maxlength="200" placeholder="Описание (необязательно)"></div>
+      <div class="field">
+        <label>ЦВЕТ АВАТАРКИ</label>
+        <div class="color-grid" id="edit-chat-colors"></div>
+      </div>
+      <div class="error" id="edit-chat-error"></div>
+      <div class="modal-actions">
+        <button class="btn btn-secondary" data-act="closeModal" data-arg="edit-chat-modal">Отмена</button>
+        <button class="btn btn-primary" data-act="saveChatEdit">Сохранить</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="delete-group-modal" class="modal-overlay hidden">
+    <div class="modal narrow">
+      <div class="modal-title" id="delete-group-title">Удалить</div>
+      <div class="info-sub" id="delete-group-text"></div>
+      <div class="modal-actions">
+        <button class="btn btn-secondary" data-act="closeModal" data-arg="delete-group-modal">Отмена</button>
+        <button class="btn btn-danger" data-act="confirmDeleteGroup">Удалить навсегда</button>
       </div>
     </div>
   </div>
