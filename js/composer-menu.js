@@ -5,6 +5,7 @@ import { $, h } from './util.js';
 // Меню не дублирует логику: оно просто нажимает на настоящие (скрытые) кнопки.
 
 const entries = () => [
+  ['🖼', 'Фото и видео', document.querySelector('.input-area > [data-act="pickPhoto"]')],
   ['📎', 'Файл', document.querySelector('.input-area > [data-act="pickFile"]')],
   ['GIF', 'GIF', $('gif-btn')],
   ['🎮', 'Активности', $('act-btn')]

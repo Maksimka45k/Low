@@ -129,6 +129,12 @@ function decryptedUrl(url, enc, type) {
   return decrypted.get(url);
 }
 
+// Несколько вложений одного сообщения: сетка 2 в ряд (одиночные файлы и аудио занимают всю ширину).
+export function galleryNode(files) {
+  return h('div', { class: 'message-gallery' + (files.length === 1 ? ' one' : '') },
+    files.map(f => attachmentNode(f)));
+}
+
 export function mediaKind(file) {
   const type = file.type || '';
   const name = file.name || '';

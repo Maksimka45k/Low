@@ -3,10 +3,28 @@ import { state } from './state.js';
 import { LIMITS } from './config.js';
 import { $, h, clear, avatar, getUser, linkify, toast, formatTime, getCurrentTime, isSelf } from './util.js';
 import { chatKey, hasKeys, encryptJson, decryptJson, encryptFile, messageAad } from './crypto.js';
-import { uploadFile, attachmentNode, compressImage } from './media.js';
+import { uploadFile, attachmentNode, galleryNode, compressImage } from './media.js';
 import { openForward } from './forward.js';
 import { canSaveGif, saveGifFav } from './gif.js';
 import { activityNode } from './activities.js';
+import { resetFile, addFiles } from './attachments.js';
+
+export { resetFile, addFiles };
+
+const plural = (n, one, few, many) => {
+  const m10 = n % 10, m100 = n % 100;
+  return n + ' ' + (m10 === 1 && m100 !== 11 ? one : m10 >= 2 && m10 <= 4 && (m100 < 10 || m100 >= 20) ? few : many);
+};
+
+// Подпись вложений для превью чата и ответа: «📎 name», «🖼 3 фото», «📎 4 файла».
+function attachLabel(payload) {
+  const files = payload.files;
+  if (files?.length) {
+    const images = files.every(f => /^image\//.test(f.type || ''));
+    return images ? '🖼 ' + files.length + ' фото' : '📎 ' + plural(files.length, 'файл', 'файла', 'файлов');
+  }
+  return payload.file ? '📎 ' + (payload.file.name || 'файл') : '';
+}
 
 let query = null;
 let handlers = null;
@@ -97,7 +115,8 @@ async function buildNode(chat, msg, payload) {
     bubble.append(activityNode(payload, msg));
   } else {
     if (payload.text) bubble.append(h('div', { class: 'message-text' }, linkify(String(payload.text))));
-    if (payload.file?.url) bubble.append(attachmentNode(payload.file));
+    if (payload.files?.length) bubble.append(galleryNode(payload.files));
+    else if (payload.file?.url) bubble.append(attachmentNode(payload.file));
   }
   if (msg.edited) bubble.append(h('span', { class: 'edited-mark', text: '(изменено)' }));
   bubble.append(h('div', { class: 'message-time', text: formatTime(msg.at) + (isMe ? ' ✓✓' : '') }));
@@ -248,7 +267,7 @@ function copyText(text) {
 
 async function setReply({ msg, payload }) {
   state.editing = null;
-  state.replyTo = { id: msg.id, from: msg.from, text: String(payload.text || (payload.file ? '📎 ' + (payload.file.name || 'файл') : '')).slice(0, 120) };
+  state.replyTo = { id: msg.id, from: msg.from, text: String(payload.text || attachLabel(payload)).slice(0, 120) };
   const box = $('reply-preview');
   const user = await getUser(msg.from);
   clear(box).append(h('div', { class: 'reply-preview-content' },
@@ -283,32 +302,6 @@ export function cancelEditing() {
   $('send-btn').textContent = '➤';
 }
 
-export function resetFile() {
-  if (state.filePreviewUrl) URL.revokeObjectURL(state.filePreviewUrl);
-  state.filePreviewUrl = null;
-  state.file = null;
-  clear($('file-preview')).classList.add('hidden');
-  $('file-options').classList.add('hidden');
-  $('file-input').value = '';
-}
-
-export function selectFile(file) {
-  resetFile();
-  if (!file) return;
-  state.file = file;
-  const box = $('file-preview');
-  if (/^image\/(png|jpeg|gif|webp)$/.test(file.type)) {
-    state.filePreviewUrl = URL.createObjectURL(file);
-    box.append(h('img', { src: state.filePreviewUrl, alt: '' }));
-  }
-  box.append(
-    h('div', {}, h('div', { class: 'file-preview-title', text: file.name }), h('div', { text: (file.size / 1048576).toFixed(2) + ' MB' })),
-    h('span', { class: 'file-preview-remove', 'data-act': 'removeFile', text: '✕' })
-  );
-  box.classList.remove('hidden');
-  $('file-options').classList.remove('hidden');
-}
-
 export function resetComposer() {
   cancelReply();
   resetFile();
@@ -338,7 +331,7 @@ async function touchChat(chat, mode, payload) {
   let preview = '🔒 Сообщение';
   if (mode !== 'enc') {
     const text = payload.text ? payload.text.slice(0, 45) + (payload.text.length > 45 ? '...' : '')
-      : payload.act?.type === 'poll' ? '📊 ' + String(payload.act.q).slice(0, 40) : '📎 ' + (payload.file?.name || 'файл');
+      : payload.act?.type === 'poll' ? '📊 ' + String(payload.act.q).slice(0, 40) : (attachLabel(payload) || '📎 файл');
     preview = state.me.name + ': ' + text;
   }
   await db.ref('chats/' + chat.id).update({ lastMsg: preview, lastMsgTime: getCurrentTime(), lastAt: TS });
@@ -376,10 +369,14 @@ function setSending(on) {
   if (!state.editing) $('send-btn').textContent = on ? '⏳' : '➤';
 }
 
-export async function sendPayload(chat, payload) {
-  const { mode, key } = await resolveMode(chat);
-  if (mode === 'blocked') throw new Error('Ключи не загружены. Войдите заново.');
-  if (mode === 'plain' && payload.file?.enc) throw new Error('Зашифрованный файл нельзя переслать в канал');
+// Один push сообщения. В открытых чатах (каналах) несколько файлов уходят отдельными сообщениями:
+// так формат совпадает со старыми клиентами и правилами базы. В шифрованных — одним сообщением-альбомом.
+async function pushPayload(chat, mode, key, payload) {
+  if (mode === 'plain' && payload.files?.length) {
+    const { files, ...rest } = payload;
+    for (const [i, file] of files.entries()) await pushPayload(chat, mode, key, i === 0 ? { ...rest, file } : { file });
+    return;
+  }
   const msg = { from: state.me.uid, at: TS };
   if (mode === 'enc') {
     msg.v = 2;
@@ -388,6 +385,13 @@ export async function sendPayload(chat, payload) {
     Object.assign(msg, payload);
   }
   await db.ref('messages/' + chat.id).push(msg);
+}
+
+export async function sendPayload(chat, payload) {
+  const { mode, key } = await resolveMode(chat);
+  if (mode === 'blocked') throw new Error('Ключи не загружены. Войдите заново.');
+  if (mode === 'plain' && (payload.file?.enc || payload.files?.some(f => f.enc))) throw new Error('Зашифрованный файл нельзя переслать в канал');
+  await pushPayload(chat, mode, key, payload);
   await touchChat(chat, mode, payload);
 }
 
@@ -420,6 +424,24 @@ export async function sendGif(file) {
   }
 }
 
+// Загружаем до трёх файлов одновременно; на кнопке отправки видно «выгружено/всего».
+async function uploadMany(files, encrypted) {
+  const out = new Array(files.length);
+  let next = 0, done = 0;
+  const label = () => { if (files.length > 1) $('send-btn').textContent = done + '/' + files.length; };
+  label();
+  const worker = async () => {
+    while (next < files.length) {
+      const i = next++;
+      out[i] = await uploadAttachment(files[i], encrypted);
+      done++;
+      label();
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(3, files.length) }, worker));
+  return out;
+}
+
 export async function sendMessage() {
   const chat = state.chat;
   if (!chat || state.sending) return;
@@ -431,7 +453,8 @@ export async function sendMessage() {
       await commitEdit(chat, text);
       return;
     }
-    if (!text && !state.file) return;
+    const files = [...state.files];
+    if (!text && !files.length) return;
     const { mode, key } = await resolveMode(chat);
     if (mode === 'blocked') {
       toast('Шифрование', 'Ключи не загружены. Войдите заново.', 'error');
@@ -440,15 +463,12 @@ export async function sendMessage() {
     const payload = {};
     if (text) payload.text = text;
     if (state.replyTo) payload.replyTo = { ...state.replyTo };
-    if (state.file) payload.file = await uploadAttachment(state.file, mode === 'enc');
-    const msg = { from: state.me.uid, at: TS };
-    if (mode === 'enc') {
-      msg.v = 2;
-      msg.enc = await encryptJson(key, payload, messageAad(chat.id, state.me.uid));
-    } else {
-      Object.assign(msg, payload);
+    if (files.length) {
+      const metas = await uploadMany(files, mode === 'enc');
+      if (metas.length === 1) payload.file = metas[0];
+      else payload.files = metas;
     }
-    await db.ref('messages/' + chat.id).push(msg);
+    await pushPayload(chat, mode, key, payload);
     input.value = '';
     autoResize(input);
     cancelReply();

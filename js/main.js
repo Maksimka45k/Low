@@ -9,7 +9,7 @@ import { ensureSavedChat } from './saved.js';
 import { initSwipeBack } from './swipe.js';
 import { initActivities } from './activities.js';
 import { initComposerMenu } from './composer-menu.js';
-import { sendMessage, handleKey, autoResize, selectFile, resetFile, cancelReply, cancelEditing, hideContextMenu } from './messages.js';
+import { sendMessage, handleKey, autoResize, addFiles, resetFile, cancelReply, cancelEditing, hideContextMenu } from './messages.js';
 import { askDeleteChat, deleteChatSelf, deleteChatBoth, createDM, acceptRequest, rejectRequest, setGroupType, addMember, removeMember, createGroup, invite, leaveGroup, copyChannelLink, joinChannel, showChatInfo, kickMember, banMember, unbanMember, editChat, saveChatEdit, deleteGroup, confirmDeleteGroup } from './contacts.js';
 import { initCallSettings } from './call-quality.js';
 import { startCall, acceptCall, rejectCall, endCall, toggleMute, toggleCamera, toggleScreen, minimizeCall, expandCall, exitVideoMax, toggleVideoFullscreen, listenForCalls, stopCalls } from './calls.js';
@@ -49,10 +49,10 @@ const actions = {
   videoCall: () => startCall('video'),
   chatInfo: showChatInfo,
   pickFile: () => $('file-input').click(),
+  pickPhoto: () => $('photo-input').click(),
   send: sendMessage,
   cancelEdit: cancelEditing,
   cancelReply,
-  removeFile: resetFile,
   saveProfile,
   logout,
   cycleColor: cycleAvatarColor,
@@ -132,25 +132,24 @@ document.addEventListener('paste', e => {
   const target = e.target;
   if (target.closest?.('input, textarea, [contenteditable]') && target.id !== 'message-input') return;
   const files = [...(e.clipboardData?.files || [])];
-  const file = files.find(f => f.type.startsWith('image/')) || files[0];
-  if (!file) return;
+  if (!files.length) return;
   // Если вместе с картинкой в буфере есть текст (например, ячейки из Excel), вставляем обычный текст.
   if (e.clipboardData.getData('text/plain').trim()) return;
   e.preventDefault();
-  const generic = /^(image|blob|untitled)?\.?(png|jpe?g|gif|webp)?$/i.test(file.name || '');
-  if (generic && file.type.startsWith('image/')) {
-    const d = new Date(), p = n => String(n).padStart(2, '0');
+  const d = new Date(), p = n => String(n).padStart(2, '0');
+  const stamp = d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + '-' + p(d.getMinutes()) + '-' + p(d.getSeconds());
+  addFiles(files.map((file, i) => {
+    if (!file.type.startsWith('image/') || !/^(image|blob|untitled)?\.?(png|jpe?g|gif|webp)?$/i.test(file.name || '')) return file;
     const ext = (file.type.split('/')[1] || 'png').replace('jpeg', 'jpg');
-    const name = 'Скриншот ' + d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + '-' + p(d.getMinutes()) + '-' + p(d.getSeconds()) + '.' + ext;
-    selectFile(new File([file], name, { type: file.type }));
-  } else {
-    selectFile(file);
-  }
+    return new File([file], 'Скриншот ' + stamp + (files.length > 1 ? ' ' + (i + 1) : '') + '.' + ext, { type: file.type });
+  }));
 });
 
 $('message-input').addEventListener('keydown', handleKey);
 $('message-input').addEventListener('input', e => autoResize(e.target));
-$('file-input').addEventListener('change', e => selectFile(e.target.files[0]));
+for (const id of ['file-input', 'photo-input']) {
+  $(id).addEventListener('change', e => { addFiles(e.target.files); e.target.value = ''; });
+}
 $('search-input').addEventListener('input', e => filterChats(e.target.value));
 $('dark-theme-toggle').addEventListener('change', e => setTheme(e.target.checked));
 $('font-select').addEventListener('change', e => setFont(e.target.value));

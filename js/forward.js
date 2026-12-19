@@ -30,6 +30,7 @@ async function forwardTo(chat, name, entry, showFrom) {
   const out = {};
   if (payload.text) out.text = payload.text;
   if (payload.file) out.file = payload.file;
+  if (payload.files) out.files = payload.files;
   if (showFrom) {
     const author = payload.fwd?.name || (await getUser(msg.from).catch(() => null))?.name || '?';
     out.fwd = { name: String(author).slice(0, 40) };
