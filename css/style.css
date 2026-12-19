@@ -468,6 +468,8 @@
 
 /* ---- кнопка «＋» с меню вложений: только на телефонах ---- */
 .input-area > .btn-icon.more-btn { display: none; font-size: 26px; line-height: 1; }
+/* «Фото и видео» нужна только телефону (через меню ＋); на ПК обе задачи решает 📎 */
+.input-area > .btn-icon[data-act="pickPhoto"] { display: none; }
 .input-area > .btn-icon.more-btn.open { transform: rotate(45deg); color: var(--accent); }
 .composer-menu { position: absolute; bottom: 100%; left: 12px; margin-bottom: 8px; min-width: 210px; display: flex; flex-direction: column; padding: 6px; background: var(--bg-secondary); border: 1px solid var(--border); border-radius: 12px; box-shadow: 0 8px 30px rgba(0,0,0,0.4); z-index: 60; }
 .composer-menu-item { display: flex; align-items: center; gap: 12px; padding: 12px; border: 0; background: transparent; color: var(--text); font: inherit; font-size: 15px; text-align: left; border-radius: 8px; cursor: pointer; }
