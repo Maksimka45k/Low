@@ -12,7 +12,7 @@ import { initComposerMenu } from './composer-menu.js';
 import { sendMessage, handleKey, autoResize, selectFile, resetFile, cancelReply, cancelEditing, hideContextMenu } from './messages.js';
 import { askDeleteChat, deleteChatSelf, deleteChatBoth, createDM, acceptRequest, rejectRequest, setGroupType, addMember, removeMember, createGroup, invite, leaveGroup, copyChannelLink, joinChannel, showChatInfo, kickMember, banMember, unbanMember, editChat, saveChatEdit, deleteGroup, confirmDeleteGroup } from './contacts.js';
 import { initCallSettings } from './call-quality.js';
-import { startCall, acceptCall, rejectCall, endCall, toggleMute, toggleCamera, toggleScreen, minimizeCall, expandCall, listenForCalls, stopCalls } from './calls.js';
+import { startCall, acceptCall, rejectCall, endCall, toggleMute, toggleCamera, toggleScreen, minimizeCall, expandCall, exitVideoMax, toggleVideoFullscreen, listenForCalls, stopCalls } from './calls.js';
 import { uploadMoment } from './moments.js';
 import { closeMediaModal } from './media.js';
 import {
@@ -89,6 +89,7 @@ const actions = {
   endCall,
   minimizeCall,
   expandCall,
+  videoFullscreen: toggleVideoFullscreen,
   uploadMoment,
   closeMedia: closeMediaModal
 };
@@ -104,7 +105,7 @@ document.addEventListener('keydown', e => {
   if (e.key !== 'Escape') return;
   // Esc больше не бросает трубку: он сворачивает окно звонка в плашку.
   if (state.call && !state.call.minimized) {
-    minimizeCall();
+    if (!exitVideoMax()) minimizeCall(); // сначала выходим из полноэкранного видео, и только потом сворачиваем
     return;
   }
   document.querySelectorAll('.modal-overlay:not([data-lock])').forEach(m => m.classList.add('hidden'));
@@ -124,6 +125,28 @@ onEnter('dm-nick', createDM);
 onEnter('member-nick', addMember);
 onEnter('unlock-password', submitUnlock);
 onEnter('newpw-2', submitNewPassword);
+
+// Вставка картинок и файлов из буфера обмена (Ctrl+V): скриншоты, «Копировать изображение» в браузере.
+document.addEventListener('paste', e => {
+  if (!state.chat || state.editing) return;
+  const target = e.target;
+  if (target.closest?.('input, textarea, [contenteditable]') && target.id !== 'message-input') return;
+  const files = [...(e.clipboardData?.files || [])];
+  const file = files.find(f => f.type.startsWith('image/')) || files[0];
+  if (!file) return;
+  // Если вместе с картинкой в буфере есть текст (например, ячейки из Excel), вставляем обычный текст.
+  if (e.clipboardData.getData('text/plain').trim()) return;
+  e.preventDefault();
+  const generic = /^(image|blob|untitled)?\.?(png|jpe?g|gif|webp)?$/i.test(file.name || '');
+  if (generic && file.type.startsWith('image/')) {
+    const d = new Date(), p = n => String(n).padStart(2, '0');
+    const ext = (file.type.split('/')[1] || 'png').replace('jpeg', 'jpg');
+    const name = 'Скриншот ' + d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + '-' + p(d.getMinutes()) + '-' + p(d.getSeconds()) + '.' + ext;
+    selectFile(new File([file], name, { type: file.type }));
+  } else {
+    selectFile(file);
+  }
+});
 
 $('message-input').addEventListener('keydown', handleKey);
 $('message-input').addEventListener('input', e => autoResize(e.target));

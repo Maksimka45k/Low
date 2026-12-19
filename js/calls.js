@@ -71,6 +71,8 @@ function syncLayout() {
   $('remote-video').classList.toggle('hidden', !call.peerVideo);
   $('remote-placeholder').classList.toggle('hidden', call.peerVideo);
   if (call.peerVideo) $('remote-video').play().catch(() => {});
+  // Видео, раскрытое на весь экран, пропало (собеседник остановил показ): выходим из режима.
+  if (document.querySelector('#call-overlay .video-box.max video.hidden')) exitVideoMax();
   syncDock();
 }
 
@@ -194,9 +196,52 @@ function syncDock() {
   placeDock(true);
 }
 
+/* ---------- Видео на весь экран ---------- */
+let idleTimer = null;
+
+function wakeControls() {
+  const overlay = $('call-overlay');
+  overlay.classList.remove('idle');
+  clearTimeout(idleTimer);
+  idleTimer = setTimeout(() => overlay.classList.add('idle'), 3000);
+}
+
+// Возвращает true, если режим был включён (чтобы Esc сначала выходил из него, а не сворачивал звонок).
+export function exitVideoMax() {
+  const overlay = $('call-overlay');
+  if (!overlay.classList.contains('maxed')) return false;
+  overlay.classList.remove('maxed', 'idle');
+  overlay.querySelectorAll('.video-box.max').forEach(b => b.classList.remove('max'));
+  overlay.removeEventListener('pointermove', wakeControls);
+  clearTimeout(idleTimer);
+  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+  return true;
+}
+
+export function toggleVideoFullscreen(_arg, el) {
+  if (!state.call || state.call.minimized) return;
+  if (exitVideoMax()) return;
+  const box = el.closest('.video-box');
+  const overlay = $('call-overlay');
+  box.classList.add('max');
+  overlay.classList.add('maxed');
+  overlay.addEventListener('pointermove', wakeControls);
+  wakeControls();
+  // Настоящий полноэкранный режим; если браузер не умеет (iOS), остаётся «во весь экран страницы».
+  overlay.requestFullscreen?.().catch(() => {});
+}
+
+document.addEventListener('fullscreenchange', () => { if (!document.fullscreenElement) exitVideoMax(); });
+document.querySelectorAll('#call-videos .video-box').forEach(box =>
+  box.addEventListener('dblclick', e => {
+    if (e.target.closest('.video-fs') || box.querySelector('video.hidden')) return;
+    toggleVideoFullscreen(null, box);
+  }));
+
 export function minimizeCall() {
   const call = state.call;
   if (!call || call.minimized) return;
+  exitVideoMax();
   call.minimized = true;
   $('call-overlay').classList.add('hidden');
   $('call-dock').classList.remove('hidden');
@@ -516,6 +561,7 @@ export function endCall() {
   if (!call || call.ended) return;
   call.ended = true;
   state.call = null;
+  exitVideoMax();
   Object.values(call.timers).forEach(t => { clearTimeout(t); clearInterval(t); });
   call.listeners.forEach(({ ref, event, fn }) => ref.off(event, fn));
   callRef(call).remove().catch(() => {});

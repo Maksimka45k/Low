@@ -121,6 +121,14 @@ async function createGateNode(ctx) {
   return new lib.NoiseGateWorkletNode(ctx, { openThreshold: -48, closeThreshold: -54, holdMs: 200, maxChannels: 1 });
 }
 
+async function createTransientNode(ctx) {
+  await ctx.audioWorklet.addModule(new URL('./transient-worklet.js', import.meta.url).href);
+  return new AudioWorkletNode(ctx, 'low-transient-suppressor', {
+    channelCount: 1, channelCountMode: 'explicit', outputChannelCount: [1],
+    processorOptions: { ratio: 5, duckGain: 0.12 }
+  });
+}
+
 export async function createAudioEngine(micStream, { denoise, level = 'standard' }) {
   const AC = window.AudioContext || window.webkitAudioContext;
   if (!AC) return null;
@@ -131,6 +139,7 @@ export async function createAudioEngine(micStream, { denoise, level = 'standard'
   const nodes = [];
   let denoiseNode = null;
   let gateNode = null;
+  let transientNode = null;
   let denoiseOk = false;
   try {
     const mic = ctx.createMediaStreamSource(micStream);
@@ -157,6 +166,11 @@ export async function createAudioEngine(micStream, { denoise, level = 'standard'
         nodes.push(hpf);
         let tail = denoiseNode;
         if (level === 'strong') {
+          try {
+            transientNode = await createTransientNode(ctx);
+            tail.connect(transientNode);
+            tail = transientNode;
+          } catch (e) { console.warn('подавитель щелчков недоступен', e); }
           try {
             gateNode = await createGateNode(ctx);
             tail.connect(gateNode);
@@ -202,7 +216,7 @@ export async function createAudioEngine(micStream, { denoise, level = 'standard'
       },
       destroy() {
         engine.removeSystem();
-        try { denoiseNode?.destroy(); denoiseNode?.disconnect(); gateNode?.disconnect(); } catch {}
+        try { denoiseNode?.destroy(); denoiseNode?.disconnect(); gateNode?.disconnect(); transientNode?.disconnect(); } catch {}
         nodes.forEach(n => { try { n.disconnect(); } catch {} });
         engine.track.stop();
         ctx.close().catch(() => {});
