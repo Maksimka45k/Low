@@ -80,6 +80,7 @@
         <div class="messages" id="messages"></div>
         <div class="input-area" id="input-area">
           <button class="btn-icon more-btn" id="more-btn" aria-label="Вложения" aria-expanded="false">＋</button>
+          <button class="btn-icon" data-act="pickPhoto" title="Фото и видео">🖼</button>
           <button class="btn-icon" data-act="pickFile" title="Прикрепить файл">📎</button>
           <div class="flex-grow">
             <div id="reply-preview" class="reply-preview hidden"></div>
@@ -94,7 +95,8 @@
               </label>
             </div>
           </div>
-          <input type="file" id="file-input" class="hidden" accept="image/png,image/jpeg,image/gif,image/webp,video/*,audio/*,application/pdf,.txt,.zip,.rar">
+          <input type="file" id="file-input" class="hidden" multiple accept="image/png,image/jpeg,image/gif,image/webp,video/*,audio/*,application/pdf,.txt,.zip,.rar">
+          <input type="file" id="photo-input" class="hidden" multiple accept="image/*,video/*">
           <button class="btn-icon hidden" id="cancel-edit-btn" data-act="cancelEdit">✕</button>
           <button class="btn-icon send-btn" id="send-btn" data-act="send">➤</button>
         </div>
