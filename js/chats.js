@@ -4,6 +4,7 @@ import { $, h, clear, avatar, avatarContent, getUser, initials, userColor, safeC
 import { chatKey, decryptJson, metaAad } from './crypto.js';
 import { otherUid, resolveMode, startMessages, stopMessages, resetComposer } from './messages.js';
 import { loadMoments } from './moments.js';
+import { watchSecurity, stopSecurity } from './security.js';
 import { watchOnline } from './presence.js';
 
 const chatCache = new Map();
@@ -191,7 +192,7 @@ function updateStatus(online) {
   const chat = state.chat;
   if (!chat) return;
   const el = $('chat-status');
-  const lock = state.encrypted ? ' · 🔒 шифрование' : ' · 🔓 без шифрования';
+  const lock = state.encrypted ? ' · 🔒 шифрование' : chat.type === 'channel' ? ' · 🔓 без шифрования' : ' · ⚠ отправка остановлена';
   if (chat.solo) {
     el.textContent = '🔒 личный чат' + lock;
     el.className = 'chat-header-status';
@@ -256,12 +257,23 @@ export async function openChat(id) {
   if (dm && info.uid) stopWatch = watchOnline(info.uid, updateStatus);
   updatePanels();
   startMessages();
+  watchSecurity(chat, afterKeyChange, cachedChats);
   scheduleRender();
+}
+
+// После подтверждения нового ключа перечитываем сообщения и статус.
+async function afterKeyChange(chat) {
+  const { mode } = await resolveMode(chat);
+  if (state.chat !== chat) return;
+  state.encrypted = mode === 'enc';
+  updateStatus(false);
+  startMessages();
 }
 
 export function closeChat() {
   stopMessages();
   stopOnline();
+  stopSecurity();
   state.chat = null;
   state.encrypted = false;
   updatePanels();

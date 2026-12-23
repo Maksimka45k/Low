@@ -3,6 +3,7 @@ import { state } from './state.js';
 import { LIMITS } from './config.js';
 import { $, h, clear, toast, hideModal } from './util.js';
 import { uploadFile, safeMediaUrl, openMediaModal } from './media.js';
+import { cleanMedia } from './sanitize.js';
 
 const TYPES = /^(image\/(png|jpeg|gif|webp)|video\/(mp4|webm))$/;
 
@@ -51,7 +52,9 @@ export async function uploadMoment() {
   button.textContent = 'Загрузка...';
   button.disabled = true;
   try {
-    const url = await uploadFile(file, false);
+    const seconds = Number($('moment-expire').value);
+    const clean = await cleanMedia(file);
+    const url = await uploadFile(clean, false, seconds <= 3600 ? '1h' : seconds <= 86400 ? '24h' : '72h');
     await db.ref('moments').push({
       userId: state.me.uid,
       userNick: state.me.nick,
@@ -59,7 +62,7 @@ export async function uploadMoment() {
       url,
       type: file.type.startsWith('image/') ? 'image' : 'video',
       createdAt: TS,
-      expiresAt: Date.now() + Number($('moment-expire').value) * 1000
+      expiresAt: Date.now() + seconds * 1000
     });
     hideModal('moment-modal');
     input.value = '';

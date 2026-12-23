@@ -146,7 +146,7 @@ async function wipeUser(u) {
       const c = S.chats[id];
       if (!c) continue;
       if (c.type === 'dm' || c.ownerId === u.uid) Object.assign(up, chatPaths(c, u.uid));
-      else { up['chats/' + id + '/members/' + u.uid] = null; up['chats/' + id + '/keys/' + u.uid] = null; }
+      else up['chats/' + id + '/members/' + u.uid] = null; // keys/{uid} остаётся: по нему группа поймёт, что ключ пора сменить
     }
     for (const m of Object.values(S.moments)) if (m.userId === u.uid) up['moments/' + m.id] = null;
     for (const p of ['users/' + u.uid, 'nickToUid/' + u.nick, 'keyBackups/' + u.uid, 'friendRequests/' + u.uid, 'calls/' + u.uid, 'userChats/' + u.uid]) up[p] = null;
@@ -199,7 +199,8 @@ async function resetPassword(u) {
   const note = 'Прежде чем сбрасывать, убедитесь, что пишет владелец. Попросите назвать то, что знает только он, и сверьте:\n' +
     '• регистрация: ' + (u.createdAt ? new Date(u.createdAt).toLocaleDateString('ru') : 'неизвестно') + '\n' +
     '• чатов: ' + mine.length + (named ? '\n• группы/каналы: ' + named : '') + '\n' +
-    'Старая переписка пропадёт — ключи шифрования создаются заново.';
+    'Старая переписка пропадёт — ключи шифрования создаются заново.\n' +
+    'Все, у кого есть чаты с этим пользователем, увидят предупреждение о сбросе.';
   if (!await ask('Сбросить пароль @' + u.nick + '?', { word: u.nick, note })) return;
   try {
     const res = await fetch(SUPPORT_URL + '/reset', {
@@ -209,6 +210,8 @@ async function resetPassword(u) {
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.error || 'HTTP ' + res.status);
+    // Отметка о сбросе: по ней собеседники увидят предупреждение.
+    await db.ref('keyResets/' + u.uid).push(TS).catch(e => toast('Сброс выполнен, но отметка для собеседников не записана: ' + e.message, 1));
     showTempPassword(data.nick || u.nick, data.tempPassword);
     load();
   } catch (e) { toast('Ошибка: ' + e.message, 1); }

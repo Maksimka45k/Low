@@ -3,6 +3,7 @@ import { state } from './state.js';
 import { ICE_SERVERS, LIMITS } from './config.js';
 import { $, toast, getUser, initials, userColor, avatarContent } from './util.js';
 import { otherUid } from './messages.js';
+import { sendKey, encryptJson, decryptJson } from './crypto.js';
 import {
   prefs, onPrefsChange, iceConfig, candidateAllowed, micConstraints, createAudioEngine, tuneOpusSdp,
   tuneAudioSender, applyCodecPreferences, screenConstraints, applyContentHint, tuneVideoSender, readVideoStats
@@ -13,6 +14,21 @@ let incomingHandlers = null;
 
 const callRef = call => db.ref('calls/' + call.calleeId + '/' + call.id);
 const otherRole = call => (call.role === 'caller' ? 'callee' : 'caller');
+
+// SDP (а в нём отпечаток DTLS-ключа) и ICE-кандидаты шифруются ключом чата: тот, кто управляет
+// базой, не может их ни подменить, ни прочитать. Незашифрованное не принимается.
+const SEALED = 'enc1:';
+const callAad = (id, callerId, calleeId, part) => ['call', id, callerId, calleeId, part].join('|');
+const aadFor = (call, part) => callAad(call.id, call.callerId, call.calleeId, part);
+const seal = async (key, text, aad) => SEALED + JSON.stringify(await encryptJson(key, { t: text }, aad));
+async function unseal(key, value, aad) {
+  if (typeof value !== 'string' || !value.startsWith(SEALED)) return null;
+  try {
+    return (await decryptJson(key, JSON.parse(value.slice(SEALED.length)), aad))?.t ?? null;
+  } catch {
+    return null;
+  }
+}
 
 function newCall(fields) {
   return {
@@ -373,12 +389,16 @@ async function attachLocal(call, stream) {
   syncControls();
 }
 
-function pushIce(call, candidate) {
+async function pushIce(call, candidate) {
   if (!candidateAllowed(candidate)) return;
-  callRef(call).child('ice_' + call.role).push(candidate).catch(() => {});
+  const sealed = await seal(call.key, candidate.candidate, aadFor(call, 'ice_' + call.role));
+  if (!call.ended) callRef(call).child('ice_' + call.role).push({ ...candidate, candidate: sealed }).catch(() => {});
 }
 
-function addIce(call, candidate) {
+async function addIce(call, raw) {
+  const text = await unseal(call.key, raw?.candidate, aadFor(call, 'ice_' + otherRole(call)));
+  if (text === null || call.ended) return;
+  const candidate = { ...raw, candidate: text };
   if (!candidateAllowed(candidate)) return;
   if (call.pc.remoteDescription) call.pc.addIceCandidate(new RTCIceCandidate(candidate)).catch(console.warn);
   else call.iceQueue.push(candidate);
@@ -427,7 +447,15 @@ export async function startCall(type) {
   }
   const calleeId = otherUid(chat);
   if (!calleeId) return;
-  const call = newCall({ id: db.ref('calls/' + calleeId).push().key, calleeId, callerId: state.me.uid, role: 'caller', type });
+  let key;
+  try {
+    key = await sendKey(chat);
+  } catch (e) {
+    toast('Звонок', e.message, 'error');
+    return;
+  }
+  if (state.call || state.incoming) return;
+  const call = newCall({ id: db.ref('calls/' + calleeId).push().key, calleeId, callerId: state.me.uid, role: 'caller', type, key });
   state.call = call;
   showCallUI(call, await getUser(calleeId));
   const stream = await openMedia(type);
@@ -459,7 +487,7 @@ export async function startCall(type) {
       callerId: state.me.uid,
       callerName: state.me.name,
       status: 'pending',
-      offer: { sdp, type: offer.type },
+      offer: { sdp: await seal(call.key, sdp, aadFor(call, 'offer')), type: offer.type },
       createdAt: TS
     });
   } catch (e) {
@@ -490,7 +518,15 @@ export async function startCall(type) {
   });
   listen(call, callRef(call).child('answer'), 'value', async snap => {
     if (!snap.exists() || pc.signalingState !== 'have-local-offer') return;
-    await pc.setRemoteDescription(new RTCSessionDescription(snap.val()));
+    const answer = snap.val();
+    const sdp = await unseal(call.key, answer.sdp, aadFor(call, 'answer'));
+    if (state.call !== call || pc.signalingState !== 'have-local-offer') return;
+    if (sdp === null) {
+      toast('Звонок', 'Ответ не прошёл проверку подлинности, звонок прерван', 'error');
+      endCall();
+      return;
+    }
+    await pc.setRemoteDescription(new RTCSessionDescription({ type: answer.type, sdp }));
     flushIce(call);
   });
   listen(call, callRef(call).child('ice_callee'), 'child_added', snap => addIce(call, snap.val()));
@@ -503,7 +539,7 @@ export async function acceptCall() {
   clearTimeout(incoming.timeout);
   state.incoming = null;
   $('incoming-call').classList.add('hidden');
-  const call = newCall({ id: incoming.id, calleeId: state.me.uid, callerId: incoming.callerId, role: 'callee', type: incoming.type });
+  const call = newCall({ id: incoming.id, calleeId: state.me.uid, callerId: incoming.callerId, role: 'callee', type: incoming.type, key: incoming.key });
   state.call = call;
   showCallUI(call, await getUser(incoming.callerId));
   const stream = await openMedia(incoming.type);
@@ -529,7 +565,7 @@ export async function acceptCall() {
     const answer = await pc.createAnswer();
     const sdp = tuneOpusSdp(answer.sdp);
     await pc.setLocalDescription({ type: answer.type, sdp });
-    await callRef(call).child('answer').set({ sdp, type: answer.type });
+    await callRef(call).child('answer').set({ sdp: await seal(call.key, sdp, aadFor(call, 'answer')), type: answer.type });
     await callRef(call).child('status').set('active');
   } catch (e) {
     toast('Звонок', 'Не удалось принять звонок', 'error');
@@ -714,7 +750,21 @@ export function listenForCalls() {
           return;
         }
         const user = await getUser(call.callerId);
-        state.incoming = { id: snap.key, callerId: call.callerId, type: call.type, offer: call.offer };
+        let key = null, sdp = null;
+        try {
+          // ключ берётся тот же, что у личного чата с этим человеком
+          key = await sendKey({ type: 'dm', id: 'call', participants: { [uid]: true, [call.callerId]: true } });
+          sdp = await unseal(key, call.offer.sdp, callAad(snap.key, call.callerId, uid, 'offer'));
+        } catch (e) {
+          console.warn('call', e.message);
+        }
+        if (sdp === null) {
+          toast('Звонок отклонён', 'Не удалось проверить подлинность: ' + user.name, 'error');
+          snap.ref.child('status').set('rejected').catch(() => {});
+          return;
+        }
+        if (!state.me || state.me.uid !== uid || state.call || state.incoming) return;
+        state.incoming = { id: snap.key, callerId: call.callerId, type: call.type, offer: { type: call.offer.type, sdp }, key };
         $('incoming-name').textContent = user.name;
         $('incoming-type').textContent = call.type === 'video' ? '📹 Видеозвонок' : '📞 Аудиозвонок';
         $('incoming-call').classList.remove('hidden');

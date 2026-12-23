@@ -481,3 +481,13 @@
   .input-area .flex-grow { min-width: 0; }
   .input-area { gap: 6px; }
 }
+
+/* ---- предупреждения безопасности в чате ---- */
+.sec-banner { display: flex; flex-direction: column; gap: 6px; padding: 8px 12px; max-height: 35vh; overflow-y: auto; flex-shrink: 0; }
+.sec-banner.hidden { display: none; }
+.sec-item { border: 1px solid var(--warning, #f7c948); background: rgba(247,201,72,0.1); border-radius: 12px; padding: 8px 12px; font-size: 12px; line-height: 1.5; }
+.sec-item.danger { border-color: var(--danger); background: rgba(255,77,109,0.12); }
+.sec-item code { display: block; margin: 4px 0; word-break: break-all; }
+.sec-item .btn { width: auto; padding: 4px 10px; font-size: 11px; margin-top: 4px; }
+.unverified .message-bubble { border: 1px dashed var(--danger); }
+.unverified-mark { color: var(--danger); font-size: 11px; margin-bottom: 4px; }

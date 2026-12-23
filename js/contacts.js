@@ -1,8 +1,9 @@
 import { db, TS } from './firebase.js';
 import { state } from './state.js';
 import { COLORS, $, h, clear, avatar, avatarContent, getUser, toast, showModal, hideModal, colorFromNick, getCurrentTime, initials, safeColor, isSelf } from './util.js';
-import { hasKeys, createGroupKeys, wrapGroupKeyFor, cacheChatKey, safetyNumber, chatKey, encryptJson, metaAad } from './crypto.js';
+import { hasKeys, createGroupKeys, wrapGroupKeyFor, safetyNumber, chatKey, encryptJson, metaAad } from './crypto.js';
 import { cachedChats, displayInfo, openChat, setTab, closeChat } from './chats.js';
+import { ensureGroupKeys, rotateGroupKey } from './group-keys.js';
 
 const cleanNick = value => value.trim().toLowerCase().replace('@', '');
 const dmId = (a, b) => 'dm_' + [a, b].sort().join('_');
@@ -184,15 +185,12 @@ export async function createGroup() {
     lastMsgTime: getCurrentTime()
   };
   try {
-    let groupKey = null;
     if (type === 'group') {
       if (!state.privKey) throw new Error('Ключи шифрования не загружены');
       const made = await createGroupKeys(uids);
       data.keys = made.keys;
-      groupKey = made.key;
     }
     await db.ref('chats/' + id).set(data);
-    if (groupKey) cacheChatKey(id, groupKey);
     await db.ref().update(Object.fromEntries(uids.map(uid => ['userChats/' + uid + '/' + id, true])));
   } catch (e) {
     error.textContent = e.message;
@@ -220,6 +218,7 @@ export async function invite() {
       ['userChats/' + uid + '/' + chat.id]: true
     };
     if (chat.keys) {
+      await ensureGroupKeys(chat);
       if (!(await hasKeys(uid))) { toast('Ошибка', 'У пользователя нет ключей шифрования', 'error'); return; }
       updates['chats/' + chat.id + '/keys/' + uid] = await wrapGroupKeyFor(chat, uid);
     }
@@ -299,7 +298,6 @@ async function dropMember(uid, ban) {
   const base = 'chats/' + chat.id;
   const update = {
     [base + '/members/' + uid]: null,
-    [base + '/keys/' + uid]: null,
     [base + '/unread/' + uid]: null,
     ['userChats/' + uid + '/' + chat.id]: null
   };
@@ -309,6 +307,15 @@ async function dropMember(uid, ban) {
     delete chat.members[uid];
     if (ban) chat.bans = { ...chat.bans, [uid]: true };
     toast(ban ? 'Участник забанен' : 'Участник удалён', '@' + user.nick, 'success');
+    // Отдельной записью: если ключ сменить не удастся, это повторится перед следующей отправкой.
+    if (chat.keys) {
+      try {
+        const skipped = await rotateGroupKey(chat);
+        if (skipped.length) toast('Ключ группы', 'Части участников новый ключ не выдан: проверьте предупреждения в чате', 'error');
+      } catch (e) {
+        toast('Ключ группы не обновлён', e.message, 'error');
+      }
+    }
     showChatInfo();
   } catch (e) {
     toast('Ошибка', e.message, 'error');
@@ -529,7 +536,8 @@ export async function showChatInfo() {
       box.append(h('div', { class: 'info-sub', text: 'Сверьте номер с собеседником по другому каналу:' }),
         h('div', { class: 'info-link', text: await safetyNumber(info.uid) }));
     } else {
-      box.append(h('div', { class: 'info-sub', text: 'Чат не зашифрован: у собеседника нет ключей.' }));
+      box.append(h('div', { class: 'info-sub', text: 'Отправка остановлена: проверьте предупреждение в чате.' }),
+        h('div', { class: 'info-link', text: await safetyNumber(info.uid) }));
     }
     box.append(h('div', { class: 'divider' }),
       h('button', { class: 'btn btn-danger', 'data-act': 'deleteChat', text: 'Удалить чат' }));

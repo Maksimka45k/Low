@@ -1,6 +1,8 @@
 export const state = {
   me: null,
   privKey: null,
+  myPub: null,
+  legacyAuth: false,
   pendingPassword: null,
   registering: false,
   tab: 'chats',

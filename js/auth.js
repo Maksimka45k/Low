@@ -2,7 +2,8 @@ import { auth, db, TS, EmailAuthProvider, prepareAuthStorage } from './firebase.
 import { state } from './state.js';
 import { $, showModal, hideModal, colorFromNick, resetUserCache } from './util.js';
 import { SUPPORT_URL } from './config.js';
-import { unlockKeys, restoreKeys, forgetKeys, resetCrypto, cryptoAvailable } from './crypto.js';
+import { unlockKeys, restoreKeys, forgetKeys, resetCrypto, deriveSecrets, cryptoAvailable } from './crypto.js';
+import { recordReset } from './security.js';
 
 const DOMAIN = '@low.local';
 const BAD_LOGIN = ['auth/wrong-password', 'auth/user-not-found', 'auth/invalid-credential', 'auth/invalid-login-credentials'];
@@ -10,6 +11,49 @@ const BAD_UNLOCK = ['auth/wrong-password', 'auth/invalid-credential', 'auth/inva
 const LABELS = { login: ['ВОЙТИ →', 'ВХОД...'], register: ['СОЗДАТЬ →', 'СОЗДАНИЕ...'] };
 const TOS_VERSION = '2026-11-23';
 const TOS_ERROR = 'Для продолжения нужно принять Пользовательское соглашение';
+const MIN_PASSWORD = 10; // только для новых паролей; старые продолжают работать
+
+// Пометка «на этом устройстве аккаунт уже переведён на раздельные секреты».
+const flag = key => { try { return localStorage.getItem('low:kdf2:' + key) === '1'; } catch { return false; } };
+const setFlag = key => { try { localStorage.setItem('low:kdf2:' + key, '1'); } catch {} };
+const nickOf = user => String(user.email || '').replace(DOMAIN, '').toLowerCase();
+
+// Открывает ключи и, если Firebase ещё знает сам пароль, заменяет его на производный секрет.
+async function secureUnlock(user, password) {
+  const secrets = await deriveSecrets(nickOf(user), password);
+  await unlockKeys(user.uid, password, secrets);
+  if (state.legacyAuth) {
+    try {
+      await user.updatePassword(secrets.authPassword);
+      state.legacyAuth = false;
+    } catch (e) {
+      console.warn('password migration postponed', e.code);
+      return;
+    }
+  }
+  setFlag(user.uid);
+  setFlag(nickOf(user));
+}
+
+// Вход: сначала производный секрет. Сам пароль отправляется, только если аккаунт ещё старый
+// или это временный пароль от администратора.
+async function signIn(nick, password) {
+  const { authPassword } = await deriveSecrets(nick, password);
+  state.legacyAuth = false;
+  try {
+    return await auth.signInWithEmailAndPassword(nick + DOMAIN, authPassword);
+  } catch (e) {
+    if (!BAD_LOGIN.includes(e.code)) throw e;
+    if (flag(nick) && !confirm('Пароль не подошёл.\n\nЕсли администратор выдал вам ВРЕМЕННЫЙ пароль, нажмите «ОК». Если вы просто ошиблись, нажмите «Отмена».')) throw e;
+    state.legacyAuth = true;
+    try {
+      return await auth.signInWithEmailAndPassword(nick + DOMAIN, password);
+    } catch (e2) {
+      state.legacyAuth = false;
+      throw e2;
+    }
+  }
+}
 const tosAccepted = form => $(form + '-tos').checked;
 
 let hooks = null;
@@ -49,7 +93,7 @@ export async function handleLogin() {
   setBusy(true, 'login');
   state.pendingPassword = password;
   try {
-    await auth.signInWithEmailAndPassword(nick + DOMAIN, password);
+    await signIn(nick, password);
   } catch (e) {
     state.pendingPassword = null;
     setBusy(false);
@@ -68,10 +112,11 @@ export async function handleRegister() {
   showError('');
   if (!name || !nick || !password) { showError('Заполните поля'); return; }
   if (nick.length < 3) { showError('Никнейм минимум 3 символа'); return; }
-  if (password.length < 6) { showError('Пароль минимум 6 символов'); return; }
+  if (password.length < MIN_PASSWORD) { showError('Пароль минимум ' + MIN_PASSWORD + ' символов'); return; }
   if (!tosAccepted('register')) { showError(TOS_ERROR); return; }
   setBusy(true, 'register');
   state.registering = true;
+  state.legacyAuth = false;
   state.pendingPassword = password;
   const fail = text => {
     state.registering = false;
@@ -81,7 +126,7 @@ export async function handleRegister() {
   };
   let cred;
   try {
-    cred = await auth.createUserWithEmailAndPassword(nick + DOMAIN, password);
+    cred = await auth.createUserWithEmailAndPassword(nick + DOMAIN, (await deriveSecrets(nick, password)).authPassword);
   } catch (e) {
     fail(e.code === 'auth/email-already-in-use' ? 'Никнейм занят' : 'Ошибка: ' + e.message);
     return;
@@ -115,19 +160,35 @@ function askUnlock() {
   return new Promise(resolve => { unlockResolver = resolve; });
 }
 
+let unlocking = false;
+
 export async function submitUnlock() {
   const password = $('unlock-password').value;
   const user = auth.currentUser;
-  if (!password || !user) return;
+  if (!password || !user || unlocking) return;
+  unlocking = true;
+  $('unlock-error').textContent = 'Проверяем…';
   try {
-    await user.reauthenticateWithCredential(EmailAuthProvider.credential(user.email, password));
-    await unlockKeys(user.uid, password);
+    const { authPassword } = await deriveSecrets(nickOf(user), password);
+    const reauth = pw => user.reauthenticateWithCredential(EmailAuthProvider.credential(user.email, pw));
+    try {
+      await reauth(authPassword);
+      state.legacyAuth = false;
+    } catch (e) {
+      if (!BAD_UNLOCK.includes(e.code)) throw e;
+      await reauth(password);
+      state.legacyAuth = true;
+    }
+    await secureUnlock(user, password);
+    $('unlock-error').textContent = '';
     hideModal('unlock-modal');
     unlockResolver?.(true);
     unlockResolver = null;
   } catch (e) {
     const wrong = BAD_UNLOCK.includes(e.code) || e.name === 'OperationError';
     $('unlock-error').textContent = (wrong ? 'Неверный пароль' : 'Ошибка: ' + e.message) + ' (' + (e.code || e.name) + ')';
+  } finally {
+    unlocking = false;
   }
 }
 
@@ -167,15 +228,17 @@ export async function submitNewPassword() {
   const pw = $('newpw-1').value;
   const fail = text => { $('newpw-error').textContent = text; };
   if (!user) return;
-  if (pw.length < 6) return fail('Пароль минимум 6 символов');
+  if (pw.length < MIN_PASSWORD) return fail('Пароль минимум ' + MIN_PASSWORD + ' символов');
   if (pw !== $('newpw-2').value) return fail('Пароли не совпадают');
   if (pw === state.pendingPassword && pw !== changedTo) return fail('Новый пароль должен отличаться от временного');
   try {
     if (changedTo !== pw) {
-      await user.updatePassword(pw);
+      await user.updatePassword((await deriveSecrets(nickOf(user), pw)).authPassword);
+      state.legacyAuth = false;
       changedTo = pw;
     }
     await finishReset(user);
+    await recordReset(user.uid);
   } catch (e) {
     return fail(e.code === 'auth/weak-password' ? 'Слишком простой пароль' : 'Ошибка: ' + e.message + ' — попробуйте ещё раз');
   }
@@ -193,10 +256,11 @@ export function cancelNewPassword() {
 }
 
 async function ensureKeys(user) {
-  if ((await restoreKeys(user.uid)) && state.me.pubKey) return true;
+  // Сохранённого на устройстве ключа достаточно, только если аккаунт уже переведён на новую схему.
+  if (flag(user.uid) && !state.legacyAuth && (await restoreKeys(user.uid))) return true;
   if (state.pendingPassword) {
     try {
-      await unlockKeys(user.uid, state.pendingPassword);
+      await secureUnlock(user, state.pendingPassword);
       return true;
     } catch (e) {
       console.warn('unlock', e.name);

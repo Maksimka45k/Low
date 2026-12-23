@@ -12,6 +12,7 @@ const STORE = 'low:callQuality';
 export const DEFAULTS = {
   denoise: true,        // RNNoise для микрофона
   denoiseLevel: 'strong', // 'standard' — RNNoise; 'strong' — + фильтр низов и шумовой гейт (клавиши, хлопки)
+  relayOnly: false,     // true: только TURN-relay, собеседник не видит ваш IP
   udpOnly: false,       // false: UDP пробуется первым, TCP/TLS — запасной путь. true: TCP/TLS запрещены совсем
   screenMode: 'motion', // 'motion' (игры, видео) | 'detail' (текст, код)
   screenFps: 60,
@@ -51,6 +52,7 @@ export function initCallSettings() {
   const str = [el => el.value, (el, v) => { el.value = String(v); }];
   bind('cq-denoise', 'denoise', ...check);
   bind('cq-udp', 'udpOnly', ...check);
+  bind('cq-relay', 'relayOnly', ...check);
   bind('cq-hw', 'preferHwCodec', ...check);
   bind('cq-sysaudio', 'systemAudio', ...check);
   bind('cq-mode', 'screenMode', ...str);
@@ -62,7 +64,8 @@ export function initCallSettings() {
 /* ---------- UDP ---------- */
 
 // Убираем TURN по TCP и TLS (turns:, ?transport=tcp). STUN и turn: по UDP остаются.
-export function iceConfig(base) {
+export function iceConfig(config) {
+  const base = prefs.relayOnly ? { ...config, iceTransportPolicy: 'relay' } : config;
   if (!prefs.udpOnly) return base;
   const iceServers = (base.iceServers || [])
     .map(s => ({ ...s, urls: [].concat(s.urls).filter(u => !/^turns:/i.test(u) && !/transport=tcp/i.test(u)) }))

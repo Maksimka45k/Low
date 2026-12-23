@@ -19,9 +19,9 @@ const CATBOX = 'https://catbox.moe/user/api.php';
 const LITTER = 'https://litterbox.catbox.moe/resources/internals/api.php';
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-async function postOnce(file, permanent) {
+async function postOnce(file, permanent, ttl) {
   const form = new FormData();
-  if (!permanent) form.append('time', '72h');
+  if (!permanent) form.append('time', ttl);
   form.append('reqtype', 'fileupload');
   form.append('userhash', '');
   form.append('fileToUpload', file);
@@ -77,13 +77,14 @@ async function postCloudinary(file) {
 const HOSTS = {
   cloudinary: (f, tries) => withRetry(() => postCloudinary(f), tries),
   catbox: (f, tries) => withRetry(() => postOnce(f, true), tries),
-  litter: (f, tries) => withRetry(() => postOnce(f, false), tries)
+  litter: (f, tries, ttl) => withRetry(() => postOnce(f, false, ttl), tries)
 };
 const failedAt = {};
 
-// Если хранилище недавно не отвечало, в этой сессии оно пробуется в последнюю очередь.
-export async function uploadFile(file, permanent) {
-  let order = permanent ? ['cloudinary', 'catbox', 'litter'] : ['litter', 'cloudinary', 'catbox'];
+// Временный файл уходит ТОЛЬКО во временное хранилище (ttl: 1h, 12h, 24h или 72h), без запасного
+// постоянного. Постоянный — только в постоянные. Если недоступны, загрузка не происходит.
+export async function uploadFile(file, permanent, ttl = '72h') {
+  let order = permanent ? ['cloudinary', 'catbox'] : ['litter'];
   if (file.size > CLD_MAX) order = order.filter(name => name !== 'cloudinary');
   const bad = name => Date.now() - (failedAt[name] || 0) < 10 * 60 * 1000;
   order = [...order.filter(name => !bad(name)), ...order.filter(bad)];
@@ -91,7 +92,7 @@ export async function uploadFile(file, permanent) {
   const LABEL = { cloudinary: 'Cloudinary', catbox: 'Catbox', litter: 'litterbox' };
   for (const [i, name] of order.entries()) {
     try {
-      const url = await HOSTS[name](file, i === order.length - 1 ? 3 : 1);
+      const url = await HOSTS[name](file, i === order.length - 1 ? 3 : 1, ttl);
       if (i > 0) toast('Файл', 'Основное хранилище недоступно, файл сохранён в запасном');
       return url;
     } catch (e) {
@@ -99,26 +100,7 @@ export async function uploadFile(file, permanent) {
       errors.push(LABEL[name] + ': ' + (e.message || 'ошибка'));
     }
   }
-  throw new Error(errors.join(' | '));
-}
-
-// Фото с камеры сжимаются перед отправкой (до 1920 px, JPEG): меньше места и трафика.
-export async function compressImage(file) {
-  if (file.type !== 'image/jpeg' || file.size < 1048576) return file;
-  try {
-    const bmp = await createImageBitmap(file, { imageOrientation: 'from-image' });
-    const scale = Math.min(1, 1920 / Math.max(bmp.width, bmp.height));
-    const w = Math.round(bmp.width * scale), ht = Math.round(bmp.height * scale);
-    const canvas = document.createElement('canvas');
-    canvas.width = w;
-    canvas.height = ht;
-    canvas.getContext('2d').drawImage(bmp, 0, 0, w, ht);
-    bmp.close?.();
-    const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.82));
-    return blob && blob.size < file.size ? new File([blob], file.name, { type: 'image/jpeg' }) : file;
-  } catch {
-    return file;
-  }
+  throw new Error((permanent ? '' : 'Временное хранилище недоступно, файл не отправлен. ') + errors.join(' | '));
 }
 
 const decrypted = new Map();

@@ -2,8 +2,11 @@ import { db, TS } from './firebase.js';
 import { state } from './state.js';
 import { LIMITS } from './config.js';
 import { $, h, clear, avatar, getUser, linkify, toast, formatTime, getCurrentTime, isSelf } from './util.js';
-import { chatKey, hasKeys, encryptJson, decryptJson, encryptFile, messageAad } from './crypto.js';
-import { uploadFile, attachmentNode, galleryNode, compressImage } from './media.js';
+import { chatKey, sendKey, dmPeer, encryptJson, decryptJson, encryptFile, messageAad } from './crypto.js';
+import { ensureGroupKeys } from './group-keys.js';
+import { refreshSecurity } from './security.js';
+import { cleanMedia } from './sanitize.js';
+import { uploadFile, attachmentNode, galleryNode, safeMediaUrl } from './media.js';
 import { openForward } from './forward.js';
 import { canSaveGif, saveGifFav } from './gif.js';
 import { activityNode } from './activities.js';
@@ -29,22 +32,18 @@ function attachLabel(payload) {
 let query = null;
 let handlers = null;
 
-export const otherUid = chat => (isSelf(chat) ? state.me.uid : Object.keys(chat.participants || {}).find(uid => uid !== state.me.uid));
+export const otherUid = dmPeer;
 
+// Открытый текст отправляется только в каналы. Во всех остальных чатах — шифрование или отказ с причиной.
 export async function resolveMode(chat) {
   if (chat.type === 'channel') return { mode: 'plain' };
-  if (isSelf(chat)) {
-    const key = await chatKey(chat);
-    return key ? { mode: 'enc', key } : { mode: 'blocked' };
+  try {
+    if (chat.type === 'group') await ensureGroupKeys(chat);
+    return { mode: 'enc', key: await sendKey(chat) };
+  } catch (e) {
+    console.warn('send blocked', e.message);
+    return { mode: 'blocked', reason: e.message || 'Шифрование недоступно', code: e.code };
   }
-  if (chat.type === 'dm') {
-    const other = otherUid(chat);
-    if (!other || !(await hasKeys(other))) return { mode: 'plain' };
-  } else if (!chat.keys) {
-    return { mode: 'plain' };
-  }
-  const key = await chatKey(chat);
-  return key ? { mode: 'enc', key } : { mode: 'blocked' };
 }
 
 export function autoResize(el) {
@@ -91,9 +90,26 @@ function findNode(id) {
 }
 
 async function decode(chat, msg) {
-  if (msg.v !== 2) return { text: msg.text || '', file: msg.file || null, replyTo: msg.replyTo || null, fwd: msg.fwd || null, act: msg.act || null };
-  const key = await chatKey(chat);
-  const data = key && msg.enc ? await decryptJson(key, msg.enc, messageAad(chat.id, msg.from)) : null;
+  if (msg.v !== 2) {
+    const plain = { text: msg.text || '', file: msg.file || null, replyTo: msg.replyTo || null, fwd: msg.fwd || null, act: msg.act || null };
+    if (chat.type === 'channel') return plain;
+    // Незашифрованное сообщение в зашифрованном чате мог записать кто угодно с доступом к базе:
+    // помечаем его и не запускаем из него активности.
+    return { ...plain, act: null, unverified: true };
+  }
+  const open = async () => {
+    const key = await chatKey(chat);
+    return key && msg.enc ? decryptJson(key, msg.enc, messageAad(chat.id, msg.from)) : null;
+  };
+  let data = await open();
+  if (!data && chat.type === 'group') {
+    // Ключ группы мог только что смениться, а локальная копия чата — отстать.
+    const keys = (await db.ref('chats/' + chat.id + '/keys').once('value')).val();
+    if (keys) {
+      chat.keys = keys;
+      data = await open();
+    }
+  }
   return data || { text: '🔒 не удалось расшифровать', failed: true };
 }
 
@@ -109,6 +125,7 @@ async function buildNode(chat, msg, payload) {
   const user = isMe ? state.me : await getUser(msg.from);
   const bubble = h('div', { class: 'message-bubble' });
   if (!isMe && chat.type !== 'dm') bubble.append(h('div', { class: 'message-sender', text: user.name }));
+  if (payload.unverified) bubble.append(h('div', { class: 'unverified-mark', text: '⚠ Не зашифровано: отправитель не подтверждён' }));
   if (payload.fwd?.name) bubble.append(h('div', { class: 'forwarded', text: '↪ Переслано от ' + String(payload.fwd.name).slice(0, 40) }));
   if (payload.replyTo) bubble.append(await replyNode(payload.replyTo));
   if (payload.act) {
@@ -121,7 +138,7 @@ async function buildNode(chat, msg, payload) {
   if (msg.edited) bubble.append(h('span', { class: 'edited-mark', text: '(изменено)' }));
   bubble.append(h('div', { class: 'message-time', text: formatTime(msg.at) + (isMe ? ' ✓✓' : '') }));
   return h('div', {
-    class: 'message-wrapper ' + (isMe ? 'out' : 'in'),
+    class: 'message-wrapper ' + (isMe ? 'out' : 'in') + (payload.unverified ? ' unverified' : ''),
     'data-id': msg.id,
     'data-at': String(msg.at || 0),
     oncontextmenu: e => { e.preventDefault(); showContextMenu(e, msg.id); }
@@ -249,9 +266,9 @@ function showContextMenu(e, id) {
   const items = [{ icon: '↩️', label: 'Ответить', run: () => setReply(entry) }];
   if (!payload.failed && !payload.act) items.push({ icon: '↪️', label: 'Переслать', run: () => openForward(entry) });
   if (canSaveGif(payload.file)) items.push({ icon: '⭐', label: 'В избранные GIF', run: () => saveGifFav(payload.file) });
-  if (mine && payload.text && !payload.failed) items.push({ icon: '✎', label: 'Редактировать', run: () => startEditing(entry) });
+  if (mine && payload.text && !payload.failed && !payload.unverified) items.push({ icon: '✎', label: 'Редактировать', run: () => startEditing(entry) });
   if (payload.text) items.push({ icon: '📋', label: 'Копировать', run: () => copyText(payload.text) });
-  if (mine) items.push({ icon: '🗑', label: 'Удалить', danger: true, run: () => db.ref('messages/' + state.chat.id + '/' + id).remove() });
+  if (mine) items.push({ icon: '🗑', label: 'Удалить', danger: true, run: () => deleteMessage(state.chat, id, payload) });
   const menu = clear($('context-menu'));
   for (const it of items) {
     menu.append(h('div', { class: 'context-item' + (it.danger ? ' danger' : ''), text: it.icon + ' ' + it.label, onclick: () => { it.run(); hideContextMenu(); } }));
@@ -259,6 +276,14 @@ function showContextMenu(e, id) {
   menu.style.left = Math.min(e.clientX, window.innerWidth - 180) + 'px';
   menu.style.top = Math.min(e.clientY, window.innerHeight - (items.length * 44 + 20)) + 'px';
   menu.classList.add('show');
+}
+
+// Хранилища файлов (анонимные загрузки) не дают удалить файл, об этом честно предупреждаем.
+function deleteMessage(chat, id, payload) {
+  const files = [payload.file, ...(payload.files || [])].filter(f => f && safeMediaUrl(f.url));
+  if (files.some(f => !f.enc && !/klipy\.com/.test(f.url)) &&
+    !confirm('Сообщение удалится, но сам файл останется в хранилище и будет доступен по прямой ссылке. Удалить сообщение?')) return;
+  db.ref('messages/' + chat.id + '/' + id).remove().catch(e => toast('Ошибка', e.message, 'error'));
 }
 
 function copyText(text) {
@@ -312,7 +337,7 @@ export function resetComposer() {
 }
 
 export async function uploadAttachment(file, encrypted) {
-  file = await compressImage(file);
+  file = await cleanMedia(file);
   const limit = encrypted ? LIMITS.encryptedFile : LIMITS.plainFile;
   if (file.size > limit) throw new Error('Файл больше ' + limit / 1048576 + ' MB');
   const permanent = !$('temp-file-checkbox').checked;
@@ -350,15 +375,17 @@ async function commitEdit(chat, text) {
   if (!text) return;
   const update = { edited: true, editedAt: TS };
   if (entry.msg.v === 2) {
-    const key = await chatKey(chat);
-    if (!key) {
-      toast('Ошибка', 'Нет ключа шифрования', 'error');
+    const { mode, key, reason } = await resolveMode(chat);
+    if (mode !== 'enc') {
+      toast('Шифрование', reason, 'error');
       return;
     }
     const { failed, ...clean } = entry.payload;
     update.enc = await encryptJson(key, { ...clean, text }, messageAad(chat.id, state.me.uid));
-  } else {
+  } else if (chat.type === 'channel') {
     update.text = text;
+  } else {
+    return;
   }
   await db.ref('messages/' + chat.id + '/' + entry.msg.id).update(update);
 }
@@ -388,8 +415,8 @@ async function pushPayload(chat, mode, key, payload) {
 }
 
 export async function sendPayload(chat, payload) {
-  const { mode, key } = await resolveMode(chat);
-  if (mode === 'blocked') throw new Error('Ключи не загружены. Войдите заново.');
+  const { mode, key, reason } = await resolveMode(chat);
+  if (mode === 'blocked') throw new Error(reason);
   if (mode === 'plain' && (payload.file?.enc || payload.files?.some(f => f.enc))) throw new Error('Зашифрованный файл нельзя переслать в канал');
   await pushPayload(chat, mode, key, payload);
   await touchChat(chat, mode, payload);
@@ -400,9 +427,10 @@ export async function sendGif(file) {
   if (!chat || state.sending || state.editing) return;
   setSending(true);
   try {
-    const { mode, key } = await resolveMode(chat);
+    const { mode, key, reason } = await resolveMode(chat);
     if (mode === 'blocked') {
-      toast('Шифрование', 'Ключи не загружены. Войдите заново.', 'error');
+      toast('Шифрование', reason, 'error');
+      refreshSecurity();
       return;
     }
     const payload = { file };
@@ -455,9 +483,10 @@ export async function sendMessage() {
     }
     const files = [...state.files];
     if (!text && !files.length) return;
-    const { mode, key } = await resolveMode(chat);
+    const { mode, key, reason } = await resolveMode(chat);
     if (mode === 'blocked') {
-      toast('Шифрование', 'Ключи не загружены. Войдите заново.', 'error');
+      toast('Шифрование', reason, 'error');
+      refreshSecurity();
       return;
     }
     const payload = {};
