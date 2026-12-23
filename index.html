@@ -35,7 +35,7 @@
       <div id="register-form" class="form hidden">
         <div class="field"><label>ИМЯ</label><input type="text" id="register-name" placeholder="Ваше имя" maxlength="40"></div>
         <div class="field"><label>НИКНЕЙМ</label><input type="text" id="register-nick" placeholder="username (a-z, 0-9, _)" maxlength="20" autocomplete="username"></div>
-        <div class="field"><label>ПАРОЛЬ</label><input type="password" id="register-password" placeholder="Минимум 6 символов" autocomplete="new-password"></div>
+        <div class="field"><label>ПАРОЛЬ</label><input type="password" id="register-password" placeholder="Минимум 10 символов" autocomplete="new-password"></div>
         <label class="tos-check"><input type="checkbox" id="register-tos"><span>Мне есть 18 лет, я прочитал(а) и принимаю <button type="button" class="link" data-act="modal" data-arg="tos-modal">Пользовательское соглашение</button></span></label>
         <div class="error" id="register-error"></div>
         <button class="btn btn-primary" data-act="register">СОЗДАТЬ →</button>
@@ -77,6 +77,7 @@
           <button class="btn-icon" id="call-video-btn" data-act="videoCall" title="Видеозвонок">📹</button>
           <button class="btn-icon" data-act="chatInfo" title="Информация">ℹ</button>
         </div>
+        <div class="sec-banner hidden" id="sec-banner"></div>
         <div class="messages" id="messages"></div>
         <div class="input-area" id="input-area">
           <button class="btn-icon more-btn" id="more-btn" aria-label="Вложения" aria-expanded="false">＋</button>
@@ -220,6 +221,10 @@
           </div>
           <div class="section-title">Сеть</div>
           <div class="settings-row">
+            <div class="settings-label"><div class="title">Только через relay</div><div class="desc">Звонок идёт через сервер-посредник, и собеседник не видит ваш IP. Задержка может вырасти. Со следующего звонка</div></div>
+            <label class="toggle"><input type="checkbox" id="cq-relay"><span class="toggle-slider"></span></label>
+          </div>
+          <div class="settings-row">
             <div class="settings-label"><div class="title">Строго UDP</div><div class="desc">Обычно не нужно: звонок сам идёт по UDP, а если сеть его блокирует, переключается на TCP/TLS. Включайте, только если запасной путь не нужен</div></div>
             <label class="toggle"><input type="checkbox" id="cq-udp"><span class="toggle-slider"></span></label>
           </div>
@@ -352,7 +357,7 @@
   <div id="unlock-modal" class="modal-overlay hidden" data-lock>
     <div class="modal">
       <div class="modal-title">Ключи шифрования</div>
-      <div class="unlock-text">Введите пароль от аккаунта, чтобы разблокировать или создать ключи шифрования на этом устройстве.</div>
+      <div class="unlock-text">Введите пароль от аккаунта, чтобы разблокировать ключи шифрования на этом устройстве. После обновления защиты это нужно сделать один раз: сам пароль больше не будет передаваться на сервер.</div>
       <div class="field"><label>ПАРОЛЬ</label><input type="password" id="unlock-password" autocomplete="current-password"></div>
       <div class="error" id="unlock-error"></div>
       <div class="modal-actions">
@@ -366,7 +371,7 @@
     <div class="modal">
       <div class="modal-title">Новый пароль</div>
       <div class="unlock-text">Администратор сбросил пароль вашего аккаунта. Задайте свой собственный — кроме вас, его не должен знать никто. Ключи шифрования будут созданы заново, поэтому прежняя переписка станет недоступна.</div>
-      <div class="field"><label>НОВЫЙ ПАРОЛЬ</label><input type="password" id="newpw-1" placeholder="Минимум 6 символов" autocomplete="new-password"></div>
+      <div class="field"><label>НОВЫЙ ПАРОЛЬ</label><input type="password" id="newpw-1" placeholder="Минимум 10 символов" autocomplete="new-password"></div>
       <div class="field"><label>ПОВТОРИТЕ ПАРОЛЬ</label><input type="password" id="newpw-2" autocomplete="new-password"></div>
       <div class="error" id="newpw-error"></div>
       <div class="modal-actions">
